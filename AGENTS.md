@@ -1,0 +1,55 @@
+# hsnews
+
+Terminal news reader in Go: one `main` package, no TUI framework. `README.md` covers
+install, keys and options. `FEATURES.md` lists what the app does.
+
+## Commands
+
+    gofmt -l *.go        # must print nothing
+    go vet . && go test .
+    go build -o hsnews .
+    go run golang.org/x/vuln/cmd/govulncheck@latest .   # after changing dependencies
+
+Release binaries go in `dist/`, which git ignores. Releases are annotated tags on `main`
+named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the files:
+
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/hsnews-macos-arm64 .
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/hsnews-macos-amd64 .
+
+## Files
+
+- `main.go`: flags, event loop, app state, keys, drawing
+- `feed.go`: HTTP, RSS parsing, text cleaning, link previews
+- `source.go`: built-in sources and the remembered choice
+- `graphics.go`: image decoding and the Kitty graphics protocol
+- `vendor/`: dependencies, committed. After a change run `go mod tidy && go mod vendor`
+  and check `THIRD_PARTY.txt`.
+
+## Rules the code depends on
+
+- Only the event loop in `run` touches `app`. Goroutines send results over channels.
+- A goroutine that handles downloaded data needs `defer guard(&err)`. A panic there ends
+  the program without restoring the terminal.
+- Text from the network goes through `cleanText` before it is drawn. This keeps escape
+  sequences out of the terminal.
+- Previews use the client from `previewClient`. Strangers submit links to aggregators, so
+  only pages on the feed's own host may reach local addresses.
+- A feed result counts only if its `req` is the latest one.
+- Keep slow work such as image encoding out of `draw`, or cache it.
+
+## Adding a source
+
+Add it to `builtinSources` in `source.go`. Set `aggregator` when the feed links to other
+sites: it keeps the feed's order and shows the linked site. Also update the number keys in
+`app.key` (the last one is for a custom `-feed`), the `-feed` help and error texts, `README.md`
+and `FEATURES.md`.
+
+## Testing the interface
+
+Browser tools cannot show this app. Run it in a real terminal, and set `HOME` to a
+temporary folder so the test does not change the remembered source. Check narrow (80
+columns) and wide (90 or more) layouts, and that quitting restores the terminal.
+
+## Git
+
+`main` is the base branch. There is no `develop` and no remote.
