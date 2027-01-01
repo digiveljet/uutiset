@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const userAgent = "hsnews/1.0 (personal terminal RSS reader)"
+
+// Story is one feed item, already cleaned for terminal display.
+type Story struct {
+	Title, Summary, Link, Section, Image string
+	Time                                 time.Time
+}
+
+type rssMedia struct {
+	URL    string `xml:"url,attr"`
+	Type   string `xml:"type,attr"`
+	Medium string `xml:"medium,attr"`
+}
+
+type rssItem struct {
+	Title       string     `xml:"title"`
+	Link        string     `xml:"link"`
+	Description string     `xml:"description"`
+	PubDate     string     `xml:"pubDate"`
+	Categories  []string   `xml:"category"`
+	Enclosures  []rssMedia `xml:"enclosure"`
+	Media       []rssMedia `xml:"http://search.yahoo.com/mrss/ content"`
+	Thumbs      []rssMedia `xml:"http://search.yahoo.com/mrss/ thumbnail"`
+	GroupMedia  []rssMedia `xml:"http://search.yahoo.com/mrss/ group>content"`
+}
+
+type rssDoc struct {
+	Items []rssItem `xml:"channel>item"`
+}
+
+var httpClient = &http.Client{Timeout: 20 * time.Second}
+
+func httpGet(ctx context.Context, u string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("server answered %s", resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
+}
+
+func fetchFeed(ctx context.Context, feedURL string) ([]Story, error) {
+	body, err := httpGet(ctx, feedURL, 10<<20)
+	if err != nil {
+		return nil, err
+	}
+	return parseFeed(body)
+}
+
+func parseFeed(body []byte) ([]Story, error) {
+	dec := xml.NewDecoder(bytes.NewReader(body))
+	dec.Strict = false
+	dec.Entity = xml.HTMLEntity
+	dec.CharsetReader = func(label string, in io.Reader) (io.Reader, error) {
+		switch strings.ToLower(label) {
+		case "utf-8", "utf8":
+			return in, nil
+		case "iso-8859-1", "latin1":
+			raw, err := io.ReadAll(in)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]rune, len(raw))
+			for i, b := range raw {
+				out[i] = rune(b)
+			}
+			return strings.NewReader(string(out)), nil
+		}
+		return nil, fmt.Errorf("unsupported charset %q", label)
+	}
+	var doc rssDoc
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("could not read the feed: %w", err)
+	}
+
+	var out []Story
+	seen := map[string]bool{}
+	for _, it := range doc.Items {
+		link := strings.TrimSpace(it.Link)
+		title := cleanText(it.Title)
+		if title == "" || !isWebURL(link) || seen[link] {
+			continue
+		}
+		seen[link] = true
+		out = append(out, Story{
+			Title:   title,
+			Summary: cleanText(it.Description),
+			Link:    link,
+			Section: section(link, it.Categories),
+			Image:   pickImage(it),
+			Time:    parseTime(it.PubDate),
+		})
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the feed contained no stories")
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
+	return out, nil
+}
+
+func isWebURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+var imgSrc = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
+
+func pickImage(it rssItem) string {
+	for _, list := range [][]rssMedia{it.Enclosures, it.Media, it.GroupMedia, it.Thumbs} {
+		for _, m := range list {
+			isImage := strings.HasPrefix(m.Type, "image/") || m.Medium == "image" || (m.Type == "" && m.Medium == "")
+			if isImage && isWebURL(m.URL) {
+				return m.URL
+			}
+		}
+	}
+	if m := imgSrc.FindStringSubmatch(it.Description); m != nil {
+		if u := html.UnescapeString(m[1]); isWebURL(u) {
+			return u
+		}
+	}
+	return ""
+}
+
+// section prefers the feed's category and falls back to the first part of the
+// article path, e.g. hs.fi/politiikka/art-2000....html -> Politiikka.
+func section(link string, cats []string) string {
+	for _, c := range cats {
+		if c = cleanText(c); c != "" {
+			return capitalize(c)
+		}
+	}
+	if u, err := url.Parse(link); err == nil {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) > 1 && !strings.HasPrefix(parts[0], "art-") {
+			return capitalize(cleanText(strings.ReplaceAll(parts[0], "-", " ")))
+		}
+	}
+	return "Muut"
+}
+
+func capitalize(s string) string {
+	r := []rune(s)
+	if len(r) == 0 {
+		return s
+	}
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
+}
+
+func parseTime(s string) time.Time {
+	s = strings.TrimSpace(s)
+	for _, f := range []string{time.RFC1123Z, time.RFC1123, "Mon, 2 Jan 2006 15:04:05 -0700", "Mon, 2 Jan 2006 15:04:05 MST", time.RFC3339} {
+		if t, err := time.Parse(f, s); err == nil {
+			return t.Local()
+		}
+	}
+	return time.Time{}
+}
+
+var tagRe = regexp.MustCompile(`<[^>]*>`)
+
+// cleanText strips HTML and, importantly, control characters, so that nothing
+// in the feed can send escape sequences to the terminal.
+func cleanText(s string) string {
+	s = tagRe.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == '\u00ad', unicode.IsControl(r), unicode.Is(unicode.Cf, r), r == unicode.ReplacementChar:
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+var (
+	metaRe    = regexp.MustCompile(`(?is)<meta\s[^>]*>`)
+	propRe    = regexp.MustCompile(`(?i)(?:property|name)\s*=\s*["']([^"']+)["']`)
+	contentRe = regexp.MustCompile(`(?is)content\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+)
+
+// pageMeta reads the preview image and summary an article page offers for
+// link previews. Used only when the feed item lacks them.
+func pageMeta(ctx context.Context, link string) (image, summary string, err error) {
+	body, err := httpGet(ctx, link, 2<<20)
+	if err != nil {
+		return "", "", err
+	}
+	for _, tag := range metaRe.FindAllString(string(body), -1) {
+		p, c := propRe.FindStringSubmatch(tag), contentRe.FindStringSubmatch(tag)
+		if p == nil || c == nil {
+			continue
+		}
+		val := html.UnescapeString(c[1] + c[2])
+		switch strings.ToLower(p[1]) {
+		case "og:image":
+			if image == "" && isWebURL(val) {
+				image = val
+			}
+		case "og:description":
+			if summary == "" {
+				summary = cleanText(val)
+			}
+		}
+	}
+	return image, summary, nil
+}
