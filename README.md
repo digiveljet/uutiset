@@ -25,16 +25,15 @@ reorder them.
 
 ## Install
 
-With Go 1.25 or newer (dependencies are bundled, nothing is downloaded):
+For macOS. It also builds for Linux, but is not tested there. You need Go 1.25 or newer:
+
+    go install github.com/digiveljet/uutiset@latest
+
+This builds the newest code on `main` and puts `uutiset` in `~/go/bin`. To build it from a
+clone instead:
 
     go build -o uutiset .
     sudo install uutiset /usr/local/bin/
-
-Without Go, use the ready-made file in `dist/` (`arm64` = Apple silicon, `amd64` = Intel).
-It is not notarized, so clear the download flag first:
-
-    xattr -d com.apple.quarantine dist/uutiset-macos-arm64
-    sudo install dist/uutiset-macos-arm64 /usr/local/bin/uutiset
 
 ## Keys
 
@@ -63,3 +62,15 @@ It is not notarized, so clear the download flag first:
 
 If a story has no picture or summary in the feed, the app reads them from the
 article page's link-preview tags. Images do not show inside tmux.
+
+## Contributing
+
+Bug reports and pull requests are welcome. `AGENTS.md` explains the code, the checks to run
+and the rules to keep, for people as well as coding agents.
+
+## License
+
+MIT, see `LICENSE`. The licenses of the libraries it uses are in `THIRD_PARTY.txt`.
+
+uutiset is not connected to Helsingin Sanomat, Hacker News or Lobsters. It only reads
+their public feeds.

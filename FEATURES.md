@@ -58,4 +58,5 @@ opens the full story in your browser.
 
 ## Installing
 
-- One file, for Macs with Apple silicon or Intel.
+- One command on a Mac with Go, for Apple silicon and Intel.
+- Free and open source.

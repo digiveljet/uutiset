@@ -1,4 +1,4 @@
-module uutiset
+module github.com/digiveljet/uutiset
 
 go 1.25.0
 

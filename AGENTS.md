@@ -23,8 +23,11 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
 - `source.go`: built-in sources, the user's own feeds and the remembered choice
 - `settings.go`: the settings screen
 - `graphics.go`: image decoding and the Kitty graphics protocol
-- `vendor/`: dependencies, committed. After a change run `go mod tidy && go mod vendor`
-  and check `THIRD_PARTY.txt`.
+- `THIRD_PARTY.txt`: licenses of the dependencies, to go with release binaries. After
+  changing a dependency run `go mod tidy` and write it again:
+
+      go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' . |
+        sort -u | while read -r name dir; do echo "==== $name"; cat "$dir"/LICENSE*; done > THIRD_PARTY.txt
 
 ## Rules the code depends on
 
@@ -58,4 +61,4 @@ columns) and wide (90 or more) layouts, and that quitting restores the terminal.
 
 ## Git
 
-`main` is the base branch. There is no `develop`. The remote is a private GitHub repo.
+`main` is the base branch. There is no `develop`. The remote is on GitHub.
