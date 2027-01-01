@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-runewidth"
 	"golang.org/x/image/draw"
@@ -455,5 +456,46 @@ func TestParseKey(t *testing.T) {
 	}
 	if _, n := parseKey([]byte("\x1b_Gi=70")); n != 0 {
 		t.Error("partial reply must wait for more input")
+	}
+}
+
+func TestParseTime(t *testing.T) {
+	home := time.Local
+	defer func() { time.Local = home }()
+	time.Local = time.UTC
+	want := time.Date(2026, 12, 3, 15, 38, 0, 0, time.UTC)
+	for _, s := range []string{
+		"Thu, 03 Dec 2026 15:38:00 +0000",
+		"Thu, 3 Dec 2026 17:38:00 +0200",
+		"Thu, 03 Dec 2026 15:38:00 GMT",
+		"Thu, 3 Dec 2026 15:38:00 UTC",
+		" Thu, 03 Dec 2026 15:38 GMT\n",
+		"Thu, 3 Dec 2026 17:38 +0200",
+		"3 Dec 2026 15:38:00 GMT",
+		"03 Dec 26 15:38 GMT",
+		"THU, 03 DEC 2026 15:38:00 GMT",
+		"Thu, 03 Dec 2026 10:38:00 EST",
+		"Thu, 03 Dec 2026 08:38 PDT",
+		"Thu, 03 Dec 2026 16:38 CET",
+		"2026-12-03T15:38:00Z",
+		"2026-12-03T17:38:00.000+02:00",
+	} {
+		if got := parseTime(s); !got.Equal(want) {
+			t.Errorf("%q: %v", s, got)
+		}
+	}
+	// CST is also China's time, so the computer's own zone goes first.
+	time.Local = time.FixedZone("CST", 8*60*60)
+	if got := parseTime("Thu, 03 Dec 2026 23:38:00 CST"); !got.Equal(want) {
+		t.Errorf("own zone: %v", got)
+	}
+	if got := parseTime("MON, 05 OCT 2026 10:00:00 GMT"); !got.Equal(time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("upper case: %v", got)
+	}
+	// The long one must also fail fast: a feed can be 10 MB.
+	for _, s := range []string{"", "yesterday", "Thu, 03 Dec 2026 15:38:00 +0000 (" + strings.Repeat("a", 5<<20) + ")"} {
+		if got := parseTime(s); !got.IsZero() {
+			t.Errorf("not a date: %.40q %v", s, got)
+		}
 	}
 }

@@ -408,11 +408,31 @@ func capitalize(s string) string {
 	return string(r)
 }
 
+// zoneHours has common zone names, because Go knows only the computer's own.
+// shortcut: other names count as UTC, add them here when a feed needs one.
+var zoneHours = map[string]int{"EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7,
+	"CET": 1, "CEST": 2, "EET": 2, "EEST": 3}
+
+// parseTime reads the dates of RSS and Atom. In RSS the weekday and the seconds
+// are optional, and the year can have two digits.
 func parseTime(s string) time.Time {
 	s = strings.TrimSpace(s)
-	for _, f := range []string{time.RFC1123Z, time.RFC1123, "Mon, 2 Jan 2006 15:04:05 -0700", "Mon, 2 Jan 2006 15:04:05 MST", time.RFC3339} {
-		if t, err := time.Parse(f, s); err == nil {
-			return t.Local()
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.Local()
+	}
+	if _, rest, ok := strings.Cut(s, ","); ok {
+		s = strings.TrimSpace(rest)
+	}
+	for _, day := range []string{"2 Jan 2006", "2 Jan 06"} {
+		for _, clock := range []string{" 15:04:05", " 15:04"} {
+			for _, zone := range []string{" -0700", " MST"} {
+				if t, err := time.Parse(day+clock+zone, s); err == nil {
+					if name, offset := t.Zone(); offset == 0 {
+						t = t.Add(-time.Duration(zoneHours[name]) * time.Hour)
+					}
+					return t.Local()
+				}
+			}
 		}
 	}
 	return time.Time{}
