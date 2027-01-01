@@ -21,6 +21,7 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
 - `main.go`: flags, event loop, app state, keys, drawing
 - `feed.go`: HTTP, RSS parsing, text cleaning, link previews
 - `source.go`: built-in sources, the user's own feeds and the remembered choice
+- `settings.go`: the settings screen
 - `graphics.go`: image decoding and the Kitty graphics protocol
 - `vendor/`: dependencies, committed. After a change run `go mod tidy && go mod vendor`
   and check `THIRD_PARTY.txt`.
@@ -36,6 +37,7 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
   only HS and addresses on the feed's own host may reach the local network.
 - People edit the `feeds` file by hand. Add or remove single lines, never rewrite it from
   the parsed list.
+- Pasted text arrives between `paste-start` and `paste-end` and must never work as keys.
 - A feed result counts only if its `req` is the latest one.
 - Pictures are sent at their exact pixel size. Letting the terminal scale the dots causes
   moire.

@@ -85,6 +85,11 @@ type app struct {
 	updated time.Time
 	status  string
 
+	set     settings
+	wipe    bool // clear the screen before the next frame
+	pasting bool
+
+	addCh   chan addResult
 	feedCh  chan feedResult
 	imageCh chan imageResult
 }
@@ -104,7 +109,10 @@ func main() {
 	if *add != "" || *remove != "" {
 		msg, err := "", error(nil)
 		if *add != "" {
-			msg, err = addFeed(context.Background(), *add)
+			var s source
+			var number int
+			s, number, err = addFeed(context.Background(), *add)
+			msg = fmt.Sprintf("Added %s. Press %d in hsnews to read it.", s.name, number)
 		} else {
 			msg, err = removeFeed(*remove)
 		}
@@ -161,10 +169,10 @@ func run(sources []source, src int, images string, every time.Duration) error {
 	if err != nil {
 		return err
 	}
-	// Alternate screen, hidden cursor, no line wrap.
-	os.Stdout.WriteString("\x1b[?1049h\x1b[?25l\x1b[?7l")
+	// Alternate screen, hidden cursor, no line wrap, marked pastes.
+	os.Stdout.WriteString("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h")
 	defer func() {
-		os.Stdout.WriteString(deleteImage + reset + "\x1b[?7h\x1b[?25h\x1b[?1049l")
+		os.Stdout.WriteString(deleteImage + reset + "\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l")
 		term.Restore(fd, old)
 	}()
 
@@ -174,6 +182,7 @@ func run(sources []source, src int, images string, every time.Duration) error {
 		tabs:    []string{"All"},
 		read:    map[string]bool{},
 		pics:    map[string]*picture{},
+		addCh:   make(chan addResult, 1),
 		feedCh:  make(chan feedResult, 1),
 		imageCh: make(chan imageResult, 8),
 	}
@@ -215,6 +224,8 @@ func run(sources []source, src int, images string, every time.Duration) error {
 			a.refresh()
 		case r := <-a.feedCh:
 			a.gotFeed(r)
+		case r := <-a.addCh:
+			a.gotAdd(r)
 		case r := <-a.imageCh:
 			a.gotImage(r)
 		case <-settle.C:
@@ -407,9 +418,25 @@ func (a *app) gotImage(r imageResult) {
 // ---- input ----
 
 func (a *app) key(k string) bool {
+	switch {
+	case k == "paste-start" || k == "paste-end":
+		a.pasting = k == "paste-start"
+		return true
+	case k == "ctrl-c":
+		return false
+	case a.pasting && k == "esc": // a paste holds no Esc, so its end was missed
+		a.pasting = false
+		return true
+	case a.pasting && (!a.set.typing || len(k) != 1):
+		return true // pasted text must not work as keys
+	case k == "graphics-ok": // can arrive on any screen
+	case a.set.open:
+		a.settingsKey(k)
+		return true
+	}
 	page := max(1, a.layout().listH/2)
 	switch k {
-	case "q", "ctrl-c":
+	case "q":
 		return false
 	case "j", "down":
 		a.move(1)
@@ -429,6 +456,8 @@ func (a *app) key(k string) bool {
 	case "shift-tab", "h", "left":
 		a.tab = (a.tab + len(a.tabs) - 1) % len(a.tabs)
 		a.filter()
+	case "s":
+		a.toggleSettings()
 	case "r":
 		a.refresh()
 		if p := a.pics[a.current()]; p != nil && p.failed {
@@ -486,17 +515,38 @@ func openBrowser(link string) error {
 	return nil
 }
 
-// readKeys turns raw terminal input into key names. A lone Esc is ignored.
+// readKeys turns raw terminal input into key names. Escape sequences can arrive
+// in pieces, so a lone ESC counts as the Esc key only when nothing follows it.
 func readKeys(f *os.File, out chan<- string) {
 	defer close(out)
-	var pending []byte
-	buf := make([]byte, 1024)
-	for {
-		n, err := f.Read(buf)
-		if err != nil {
-			return
+	chunks := make(chan []byte)
+	go func() {
+		defer close(chunks)
+		for {
+			buf := make([]byte, 1024)
+			n, err := f.Read(buf)
+			if err != nil {
+				return
+			}
+			chunks <- buf[:n]
 		}
-		pending = append(pending, buf[:n]...)
+	}()
+	var pending []byte
+	for {
+		var escKey <-chan time.Time
+		if string(pending) == "\x1b" {
+			escKey = time.After(50 * time.Millisecond)
+		}
+		select {
+		case chunk, ok := <-chunks:
+			if !ok {
+				return
+			}
+			pending = append(pending, chunk...)
+		case <-escKey:
+			pending = nil
+			out <- "esc"
+		}
 		for len(pending) > 0 {
 			k, used := parseKey(pending)
 			if used == 0 {
@@ -526,7 +576,7 @@ func parseKey(b []byte) (string, int) {
 		return string(b[:1]), 1
 	}
 	if len(b) == 1 {
-		return "", 1
+		return "", 0
 	}
 	switch b[1] {
 	case '[', 'O':
@@ -538,6 +588,7 @@ func parseKey(b []byte) (string, int) {
 				"A": "up", "B": "down", "C": "right", "D": "left",
 				"H": "home", "F": "end", "Z": "shift-tab",
 				"5~": "pgup", "6~": "pgdn", "1~": "home", "4~": "end",
+				"200~": "paste-start", "201~": "paste-end",
 			}
 			return names[string(b[2:i+1])], i + 1
 		}
@@ -552,7 +603,7 @@ func parseKey(b []byte) (string, int) {
 		}
 		return "", end + 2
 	case 0x1b:
-		return "", 1
+		return "esc", 1
 	}
 	return "", 2
 }
@@ -584,6 +635,16 @@ func (a *app) draw() {
 	var sb strings.Builder
 	sb.WriteString("\x1b[?2026h") // draw the frame in one go
 	put := func(x, y int, s string) { fmt.Fprintf(&sb, "\x1b[%d;%dH%s", y+1, x+1, s) }
+	if a.wipe {
+		sb.WriteString(deleteImage + "\x1b[2J")
+		a.wipe, a.drawnImage = false, ""
+	}
+	if a.set.open {
+		a.drawSettings(put)
+		sb.WriteString("\x1b[?2026l")
+		os.Stdout.WriteString(sb.String())
+		return
+	}
 
 	// Header
 	right := "loading…"
@@ -644,7 +705,7 @@ func (a *app) draw() {
 	a.drawStory(&sb, put, l)
 
 	// Help or error
-	help := fmt.Sprintf(" ↑↓ move  ⇥ section  1-%d source  ⏎ open  r refresh  q quit", min(len(a.sources), maxSources))
+	help := fmt.Sprintf(" ⇥ section  1-%d source  s settings  ⏎ open  r refresh  q quit", min(len(a.sources), maxSources))
 	if a.sel < len(a.view) && a.view[a.sel].Comments != "" {
 		help = strings.Replace(help, "⏎ open", "⏎ open  c comments", 1)
 	}

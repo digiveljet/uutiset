@@ -9,6 +9,7 @@ opens the full story in your browser.
 - Switch between them with one key. The app starts with the source you used last.
 - Add up to six feeds of your own, such as blogs and other news sites. Each gets its own
   number key.
+- Add and remove feeds on a settings screen inside the app.
 - Works with both RSS and Atom feeds.
 - Open any other feed once by giving its address when you start the app.
 - Browse one section or topic at a time. Hacker News has no sections.

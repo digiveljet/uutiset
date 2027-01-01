@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -63,47 +64,55 @@ func ownSource(addr, name string) source {
 	return source{key: addr, name: runewidth.Truncate(name, 24, "…"), url: addr}
 }
 
-// addFeed saves a feed after checking that it can be read.
-func addFeed(ctx context.Context, addr string) (string, error) {
+// addFeed saves a feed after checking that it can be read. It returns the new
+// source and its number.
+func addFeed(ctx context.Context, addr string) (added source, number int, err error) {
+	defer guard(&err)
 	all, err := loadSources()
 	if err != nil {
-		return "", err
+		return source{}, 0, err
 	}
 	addr = strings.TrimSpace(addr)
+	if !strings.Contains(addr, "://") {
+		addr = "https://" + addr
+	}
 	if !isWebURL(addr) || strings.ContainsAny(addr, " \t\r\n") {
-		return "", errors.New("-add needs the web address of a feed")
+		return source{}, 0, errors.New("this is not a web address")
 	}
 	for i, s := range all {
 		if s.url == addr {
-			return "", fmt.Errorf("%s is already source %d", s.name, i+1)
+			return source{}, 0, fmt.Errorf("%s is already source %d", s.name, i+1)
 		}
 	}
 	if len(all) >= maxSources {
-		return "", fmt.Errorf("there are already %d sources; remove one with -remove first", maxSources)
+		return source{}, 0, fmt.Errorf("there are already %d sources; remove one first", maxSources)
 	}
 	body, _, err := httpGet(ctx, httpClient, addr, 10<<20)
 	if err != nil {
-		return "", err
+		return source{}, 0, err
 	}
 	if _, err := parseFeed(body, source{url: addr}); err != nil {
-		return "", err
+		if bytes.Contains(bytes.ToLower(body), []byte("<html")) {
+			err = errors.New("this is a normal web page, not an RSS or Atom feed")
+		}
+		return source{}, 0, err
 	}
 	doc, err := decodeFeed(body)
 	if err != nil {
-		return "", err
+		return source{}, 0, err
 	}
 	old, err := readConfig("feeds")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return source{}, 0, err
 	}
 	text := string(old)
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
 	if err := writeConfig("feeds", text+addr+" "+doc.title()+"\n"); err != nil {
-		return "", err
+		return source{}, 0, err
 	}
-	return fmt.Sprintf("Added %s. Press %d in hsnews to read it.", ownSource(addr, doc.title()).name, len(all)+1), nil
+	return ownSource(addr, doc.title()), len(all) + 1, nil
 }
 
 // removeFeed deletes one of the user's own feeds, given its number or address.

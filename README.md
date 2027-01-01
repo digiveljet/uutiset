@@ -11,7 +11,10 @@ Helsingin Sanomat stories for subscribers only are marked `Tilaajille`.
 
 ## Your own feeds
 
-Add the address of any RSS or Atom feed, in quotes. It gets the next number key:
+Press `s` for settings, then `a`, and type or paste the address of any RSS or Atom feed.
+It gets the next number key. Press `d` to remove the selected feed.
+
+The same from the command line, with the address in quotes:
 
     hsnews -add "https://example.com/feed.xml"
     hsnews -remove 4
@@ -42,6 +45,7 @@ It is not notarized, so clear the download flag first:
 | g/G | first/last |
 | 1, 2, 3 | Helsingin Sanomat, Hacker News, Lobsters |
 | 4 to 9 | your own feeds |
+| s | settings: add and remove feeds |
 | Tab/Shift-Tab, h/l | change section |
 | Enter, o | open in browser |
 | c | open the comments (Hacker News, Lobsters and feeds that link to them) |

@@ -220,7 +220,7 @@ func TestHandEditedFeedsFileIsKept(t *testing.T) {
 	if err := writeConfig("feeds", mine); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := addFeed(context.Background(), srv.URL+"/old"); err != nil {
+	if _, _, err := addFeed(context.Background(), srv.URL+"/old"); err != nil {
 		t.Fatal(err)
 	}
 	all, _ := loadSources()
@@ -255,9 +255,9 @@ func TestAddAndRemoveFeed(t *testing.T) {
 		io.WriteString(w, atomSample)
 	}))
 	defer srv.Close()
-	add := func(path string) error { _, err := addFeed(context.Background(), srv.URL+path); return err }
-	if add("/page") == nil {
-		t.Error("web page accepted as a feed")
+	add := func(path string) error { _, _, err := addFeed(context.Background(), srv.URL+path); return err }
+	if err := add("/page"); err == nil || !strings.Contains(err.Error(), "normal web page") {
+		t.Errorf("web page: %v", err)
 	}
 	for _, p := range []string{"/a", "/b", "/c", "/d", "/e", "/f"} {
 		if err := add(p); err != nil {

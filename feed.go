@@ -216,6 +216,11 @@ func httpGet(ctx context.Context, client *http.Client, u string, limit int64) (b
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
+		// The full error repeats the address, which can hold a password or a key.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = fmt.Errorf("%s: %w", req.URL.Hostname(), ue.Err)
+		}
 		return nil, "", err
 	}
 	defer resp.Body.Close()
