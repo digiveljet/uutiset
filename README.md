@@ -4,6 +4,8 @@ Headlines, pictures and summaries from Helsingin Sanomat, Hacker News and Lobste
 in a terminal that supports the Kitty graphics protocol (Ghostty and other libghostty
 terminals, kitty, WezTerm). `Enter` opens the full story in your browser.
 
+Pictures are drawn as a screen of light dots on black, not as the original photo.
+
 Press `1`, `2` or `3` to choose the source. The app starts with the one you used last.
 Helsingin Sanomat stories for subscribers only are marked `Tilaajille`.
 

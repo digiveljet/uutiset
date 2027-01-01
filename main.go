@@ -206,7 +206,7 @@ func run(sources []source, src int, images string, every time.Duration) error {
 }
 
 func (a *app) measure() {
-	a.w, a.h, a.cellW, a.cellH = 80, 24, 8, 17
+	a.w, a.h, a.cellW, a.cellH = 80, 24, defaultCellW, defaultCellH
 	ws, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
 	if err != nil || ws.Col == 0 || ws.Row == 0 {
 		return

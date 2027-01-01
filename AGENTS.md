@@ -35,6 +35,8 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
 - Previews use the client from `previewClient`. Strangers submit links to aggregators, so
   only pages on the feed's own host may reach local addresses.
 - A feed result counts only if its `req` is the latest one.
+- Pictures are sent at their exact pixel size. Letting the terminal scale the dots causes
+  moire.
 - Keep slow work such as image encoding out of `draw`, or cache it.
 
 ## Adding a source
@@ -52,4 +54,4 @@ columns) and wide (90 or more) layouts, and that quitting restores the terminal.
 
 ## Git
 
-`main` is the base branch. There is no `develop` and no remote.
+`main` is the base branch. There is no `develop`. The remote is a private GitHub repo.

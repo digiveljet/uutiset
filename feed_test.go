@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mattn/go-runewidth"
+	"golang.org/x/image/draw"
 )
 
 const sample = `<?xml version="1.0" encoding="UTF-8"?>
@@ -172,6 +173,51 @@ func TestFitCells(t *testing.T) {
 	c, r := fitCells(image.NewRGBA(image.Rect(0, 0, 1600, 900)), 60, 12, 8, 16)
 	if r != 12 || c < 42 || c > 43 {
 		t.Errorf("got %dx%d", c, r)
+	}
+}
+
+func TestHalftoneDotsGrowWithBrightness(t *testing.T) {
+	src := image.NewGray(image.Rect(0, 0, 90, 30))
+	for i := range src.Pix {
+		src.Pix[i] = uint8(i % 90 / 30 * 127)
+	}
+	for _, pitch := range []int{3, 4, 5} {
+		out := halftone(src, 9*pitch, 3*pitch, pitch)
+		if out.Bounds() != image.Rect(0, 0, 9*pitch, 3*pitch) {
+			t.Fatalf("size %v", out.Bounds())
+		}
+		sum := func(square int) (n int) {
+			for i := 0; i < pitch*pitch; i++ {
+				n += int(out.ColorIndexAt(square*pitch+i%pitch, pitch+i/pitch))
+			}
+			return n
+		}
+		if dark, mid, light := sum(1), sum(4), sum(7); dark != 0 || mid <= dark || light != 15*pitch*pitch || mid >= light {
+			t.Errorf("pitch %d: %d %d %d", pitch, dark, mid, light)
+		}
+	}
+	halftone(image.NewGray(image.Rect(0, 0, 1, 1)), 1, 1, 4) // smaller than one dot
+}
+
+func TestHalftoneKeepsLogosVisible(t *testing.T) {
+	clear := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	white := image.NewRGBA(clear.Bounds())
+	draw.Draw(white, white.Bounds(), image.White, image.Point{}, draw.Src)
+	for name, img := range map[string]*image.RGBA{"transparent": clear, "white": white} {
+		draw.Draw(img, image.Rect(45, 45, 55, 55), image.Black, image.Point{}, draw.Src)
+		out := halftone(img, 400, 400, 4)
+		if bg, logo := out.ColorIndexAt(21, 21), out.ColorIndexAt(201, 201); bg != 15 || logo != 0 {
+			t.Errorf("%s: background %d, logo %d", name, bg, logo)
+		}
+	}
+}
+
+func TestPictureSizeInCellsOnlyWhenCellSizeIsUnknown(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 160, 90))
+	known, _ := placeImage(img, 10, 5, 16, 34)
+	guess, _ := placeImage(img, 10, 5, defaultCellW, defaultCellH)
+	if strings.Contains(known, "c=10,r=5,") || !strings.Contains(guess, "c=10,r=5,") {
+		t.Errorf("known %q, guess %q", known[:50], guess[:50])
 	}
 }
 

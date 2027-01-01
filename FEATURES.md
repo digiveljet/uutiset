@@ -24,6 +24,7 @@ opens the full story in your browser.
 
 - See the picture and summary of the selected story next to the list, or below it in a
   narrow window.
+- Pictures are drawn as a screen of light dots on black, like an old newspaper print.
 - If the feed has no picture or summary, the app looks for them on the story's own page.
   Some sites offer none or block this.
 - Pictures need a terminal that can show them, such as Ghostty, kitty or WezTerm. Elsewhere
