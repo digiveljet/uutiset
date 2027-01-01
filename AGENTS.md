@@ -16,6 +16,16 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
     CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/uutiset-macos-arm64 .
     CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/uutiset-macos-amd64 .
 
+After pushing the tag, pack each file and publish both on GitHub. Keep the archive names: the
+README links to them. The licenses must go with the files:
+
+    for a in arm64 amd64; do
+      mkdir -p dist/$a && install dist/uutiset-macos-$a dist/$a/uutiset && cp LICENSE THIRD_PARTY.txt dist/$a/
+      COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
+        -czf dist/uutiset-macos-$a.tar.gz -C dist/$a uutiset LICENSE THIRD_PARTY.txt
+    done
+    gh release create TAG dist/uutiset-macos-*.tar.gz --verify-tag --title "uutiset TAG" --notes "..."
+
 ## Files
 
 - `main.go`: flags, event loop, app state, keys, drawing

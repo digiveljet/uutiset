@@ -58,5 +58,5 @@ opens the full story in your browser.
 
 ## Installing
 
-- One command on a Mac with Go, for Apple silicon and Intel.
+- A ready-made download for Macs with Apple silicon or Intel, or one command with Go.
 - Free and open source.

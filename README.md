@@ -10,14 +10,21 @@ like an old newspaper print.
 
 ## Install
 
-You need a Mac and [Go](https://go.dev/dl/) 1.25 or newer:
+On a Mac with Apple silicon:
+
+    curl -L https://github.com/digiveljet/uutiset/releases/latest/download/uutiset-macos-arm64.tar.gz | tar xz uutiset
+    sudo mkdir -p /usr/local/bin && sudo install uutiset /usr/local/bin/
+    uutiset
+
+On a Mac with Intel, use `uutiset-macos-amd64.tar.gz`. The app is not notarized by Apple, so
+macOS blocks it if you download it with a browser. The command above avoids that.
+
+Or with [Go](https://go.dev/dl/) 1.25 or newer, which builds the newest code on `main`:
 
     go install github.com/digiveljet/uutiset@latest
     ~/go/bin/uutiset
 
-To start it with just `uutiset`, add `~/go/bin` to your `PATH`. The command installs the
-newest code on `main`; run it again to update. It also builds for Linux, but is not tested
-there.
+It also builds for Linux, but is not tested there.
 
 Pictures need a terminal with the Kitty graphics protocol, such as
 [Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/) or
