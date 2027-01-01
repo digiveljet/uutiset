@@ -2,6 +2,9 @@ package main
 
 import (
 	"image"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -42,6 +45,26 @@ func TestParseFeed(t *testing.T) {
 	}
 }
 
+func TestPaidStoryKeepsSection(t *testing.T) {
+	for _, c := range []struct {
+		link, section string
+		cats          []string
+	}{
+		{"https://www.hs.fi/tiede/art-1.html", "Tiede", []string{"Tilaajille", "Tiede"}},
+		{"https://www.hs.fi/talous/art-2.html", "Talous", []string{"tilaajille"}},
+	} {
+		feed := "<rss><channel><item><title>t</title><link>" + c.link + "</link><category>" +
+			strings.Join(c.cats, "</category><category>") + "</category></item></channel></rss>"
+		s, err := parseFeed([]byte(feed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s[0].Section != c.section || !s[0].Paid {
+			t.Errorf("%v: %+v", c.cats, s[0])
+		}
+	}
+}
+
 func TestWrapAndPad(t *testing.T) {
 	for _, l := range wrap("Lentokonesuihkuturbiinimoottoriapumekaanikko aliupseerioppilas ä ö 日本語", 11) {
 		if runewidth.StringWidth(l) > 11 {
@@ -53,10 +76,39 @@ func TestWrapAndPad(t *testing.T) {
 	}
 }
 
+func TestDecoderPanicBecomesError(t *testing.T) {
+	image.RegisterFormat("boom", "BOOM",
+		func(io.Reader) (image.Image, error) { panic("bad image") },
+		func(io.Reader) (image.Config, error) { return image.Config{Width: 1, Height: 1}, nil })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "BOOM")
+	}))
+	defer srv.Close()
+	r := fetchPicture(Story{Link: "story", Summary: "s", Image: srv.URL}, true)
+	if r.err == nil || r.link != "story" {
+		t.Errorf("got %+v", r)
+	}
+}
+
 func TestFitCells(t *testing.T) {
 	c, r := fitCells(image.NewRGBA(image.Rect(0, 0, 1600, 900)), 60, 12, 8, 16)
 	if r != 12 || c < 42 || c > 43 {
 		t.Errorf("got %dx%d", c, r)
+	}
+}
+
+func TestPictureSequenceIsCachedPerSize(t *testing.T) {
+	p := &picture{img: image.NewRGBA(image.Rect(0, 0, 160, 90))}
+	small, err := p.sequence(10, 5, 8, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if big, _ := p.sequence(10, 5, 16, 32); big == small {
+		t.Error("a new cell size must encode again")
+	}
+	p.img = nil // encoding again would panic
+	if s, err := p.sequence(10, 5, 16, 32); err != nil || s == "" {
+		t.Errorf("not cached: %v", err)
 	}
 }
 

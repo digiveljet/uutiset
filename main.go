@@ -46,6 +46,22 @@ type picture struct {
 	img     image.Image
 	loading bool
 	failed  bool
+
+	seq     string // encoded for the size in seqSize
+	seqSize [4]float64
+}
+
+// sequence caches placeImage, which is slow enough to make scrolling stutter.
+func (p *picture) sequence(cols, rows int, cellW, cellH float64) (string, error) {
+	size := [4]float64{float64(cols), float64(rows), cellW, cellH}
+	if p.seq != "" && p.seqSize == size {
+		return p.seq, nil
+	}
+	seq, err := placeImage(p.img, cols, rows, cellW, cellH)
+	if err == nil {
+		p.seq, p.seqSize = seq, size
+	}
+	return seq, err
 }
 
 type app struct {
@@ -88,7 +104,7 @@ func main() {
 			fail(err.Error())
 		}
 		for _, s := range stories {
-			fmt.Printf("%s  %s\n    %s · %s\n", stamp(s.Time), s.Title, s.Section, s.Link)
+			fmt.Printf("%s  %s\n    %s · %s\n", stamp(s.Time), s.Title, s.label(), s.Link)
 		}
 		return
 	}
@@ -285,26 +301,29 @@ func (a *app) loadPicture() {
 	}
 	a.pics[s.Link] = &picture{loading: true}
 	graphics := a.graphics
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		res := imageResult{link: s.Link}
-		src := s.Image
-		if src == "" || s.Summary == "" {
-			img, summary, err := pageMeta(ctx, s.Link)
-			res.summary, res.err = summary, err
-			if src == "" {
-				src = img
-			}
+	go func() { a.imageCh <- fetchPicture(s, graphics) }()
+}
+
+func fetchPicture(s Story, graphics bool) (res imageResult) {
+	res.link = s.Link
+	defer guard(&res.err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	src := s.Image
+	if src == "" || s.Summary == "" {
+		img, summary, err := pageMeta(ctx, s.Link)
+		res.summary, res.err = summary, err
+		if src == "" {
+			src = img
 		}
-		if src != "" && graphics {
-			var raw []byte
-			if raw, res.err = httpGet(ctx, src, 20<<20); res.err == nil {
-				res.img, res.err = decodeImage(raw)
-			}
+	}
+	if src != "" && graphics {
+		var raw []byte
+		if raw, res.err = httpGet(ctx, src, 20<<20); res.err == nil {
+			res.img, res.err = decodeImage(raw)
 		}
-		a.imageCh <- res
-	}()
+	}
+	return res
 }
 
 func (a *app) gotImage(r imageResult) {
@@ -530,7 +549,7 @@ func (a *app) draw() {
 				}
 				line = style + pad(mark+s.Title, l.listW) + reset
 			} else {
-				line = dim + pad("  "+stamp(s.Time)+" · "+s.Section, l.listW) + reset
+				line = dim + pad("  "+stamp(s.Time)+" · "+s.label(), l.listW) + reset
 			}
 		}
 		put(0, 3+row, line)
@@ -570,15 +589,15 @@ func (a *app) drawStory(sb *strings.Builder, put func(int, int, string), l layou
 	}
 	lines := make([]string, l.paneH)
 	imgKey, imgCols, imgRows := "", 0, 0
-	var img image.Image
+	var pic *picture
 
 	if a.sel < len(a.view) {
 		s := a.view[a.sel]
 		y := 0
 		if p := a.pics[s.Link]; p != nil && a.graphics && l.paneH >= 10 {
 			if p.img != nil {
-				img = p.img
-				imgCols, imgRows = fitCells(img, l.paneW, l.paneH*55/100, a.cellW, a.cellH)
+				pic = p
+				imgCols, imgRows = fitCells(p.img, l.paneW, l.paneH*55/100, a.cellW, a.cellH)
 				imgKey = fmt.Sprintf("%s|%d|%d|%d|%d", s.Link, l.paneX, l.paneY, imgCols, imgRows)
 				y = imgRows + 1
 			} else if p.loading {
@@ -596,7 +615,7 @@ func (a *app) drawStory(sb *strings.Builder, put func(int, int, string), l layou
 			}
 		}
 		add(bold, s.Title)
-		add(accent, s.Section+" · "+stamp(s.Time))
+		add(accent, s.label()+" · "+stamp(s.Time))
 		y++
 		add("", s.Summary)
 	}
@@ -610,7 +629,7 @@ func (a *app) drawStory(sb *strings.Builder, put func(int, int, string), l layou
 		put(l.paneX, l.paneY+i, t)
 	}
 	if imgKey != "" && imgKey != a.drawnImage {
-		if seq, err := placeImage(img, imgCols, imgRows, a.cellW, a.cellH); err == nil {
+		if seq, err := pic.sequence(imgCols, imgRows, a.cellW, a.cellH); err == nil {
 			put(l.paneX, l.paneY, seq)
 			a.drawnImage = imgKey
 		}

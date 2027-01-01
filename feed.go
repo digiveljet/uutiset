@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,17 @@ const userAgent = "hsnews/1.0 (personal terminal RSS reader)"
 type Story struct {
 	Title, Summary, Link, Section, Image string
 	Time                                 time.Time
+	Paid                                 bool
+}
+
+// paidCategory marks subscriber-only stories in HS feeds; it is not a section.
+const paidCategory = "Tilaajille"
+
+func (s Story) label() string {
+	if s.Paid {
+		return s.Section + " · " + paidCategory
+	}
+	return s.Section
 }
 
 type rssMedia struct {
@@ -66,7 +78,16 @@ func httpGet(ctx context.Context, u string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
-func fetchFeed(ctx context.Context, feedURL string) ([]Story, error) {
+// guard turns a panic into an error. A panic in a goroutine would end the
+// program without restoring the terminal.
+func guard(err *error) {
+	if r := recover(); r != nil {
+		*err = fmt.Errorf("internal error: %v", r)
+	}
+}
+
+func fetchFeed(ctx context.Context, feedURL string) (stories []Story, err error) {
+	defer guard(&err)
 	body, err := httpGet(ctx, feedURL, 10<<20)
 	if err != nil {
 		return nil, err
@@ -116,6 +137,7 @@ func parseFeed(body []byte) ([]Story, error) {
 			Section: section(link, it.Categories),
 			Image:   pickImage(it),
 			Time:    parseTime(it.PubDate),
+			Paid:    slices.ContainsFunc(it.Categories, isPaidCategory),
 		})
 	}
 	if len(out) == 0 {
@@ -149,11 +171,15 @@ func pickImage(it rssItem) string {
 	return ""
 }
 
+func isPaidCategory(c string) bool {
+	return strings.EqualFold(cleanText(c), paidCategory)
+}
+
 // section prefers the feed's category and falls back to the first part of the
 // article path, e.g. hs.fi/politiikka/art-2000....html -> Politiikka.
 func section(link string, cats []string) string {
 	for _, c := range cats {
-		if c = cleanText(c); c != "" {
+		if c = cleanText(c); c != "" && !isPaidCategory(c) {
 			return capitalize(c)
 		}
 	}
