@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -382,6 +384,31 @@ func TestFitCells(t *testing.T) {
 	c, r := fitCells(image.NewRGBA(image.Rect(0, 0, 1600, 900)), 60, 12, 8, 16)
 	if r != 12 || c < 42 || c > 43 {
 		t.Errorf("got %dx%d", c, r)
+	}
+}
+
+func TestPicturesAreKeptSmall(t *testing.T) {
+	for _, c := range []struct{ w, h, wantW, wantH int }{{3000, 2000, 1000, 666}, {1500, 3000, 500, 1000}, {1200, 630, 1200, 630}, {5000, 1, 1000, 1}, {1, 20000, 1, 1000}, {20000, 2500, 1000, 125}} {
+		var buf bytes.Buffer
+		png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, c.w, c.h))) // transparent
+		img, err := decodeImage(buf.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		gray, ok := img.(*image.Gray)
+		if !ok || gray.Bounds() != image.Rect(0, 0, c.wantW, c.wantH) || gray.Pix[0] != 255 {
+			t.Errorf("%dx%d became %T %v", c.w, c.h, img, img.Bounds())
+		}
+	}
+}
+
+func TestExtremePicturesAreRefused(t *testing.T) {
+	for _, r := range []image.Rectangle{image.Rect(0, 0, 20001, 1), image.Rect(0, 0, 1, 20001)} {
+		var buf bytes.Buffer
+		png.Encode(&buf, image.NewGray(r))
+		if _, err := decodeImage(buf.Bytes()); err == nil {
+			t.Errorf("%v accepted", r)
+		}
 	}
 }
 

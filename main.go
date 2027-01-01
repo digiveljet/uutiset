@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -394,6 +395,7 @@ func fetchPicture(from source, s Story, graphics bool) (res imageResult) {
 		var raw []byte
 		if raw, _, res.err = httpGet(ctx, client, src, 20<<20); res.err == nil {
 			res.img, res.err = decodeImage(raw)
+			debug.FreeOSMemory() // Go is slow to return what a large photo took
 		}
 	}
 	return res

@@ -38,11 +38,38 @@ func decodeImage(raw []byte) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width*cfg.Height > 50_000_000 {
+	// The side limit is for shrink, whose strips grow with the square of the width.
+	if cfg.Width < 1 || cfg.Height < 1 || max(cfg.Width, cfg.Height) > 20_000 || cfg.Width*cfg.Height > 50_000_000 {
 		return nil, errors.New("unusable image size")
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
-	return img, err
+	if err != nil {
+		return nil, err
+	}
+	return shrink(img), nil
+}
+
+// shrink keeps what halftone can use: gray, and not many more pixels than a
+// large window has dots. A full photo can take over 50 MB. It works in strips,
+// because the scalers in x/image need even more memory than the photo.
+func shrink(img image.Image) *image.Gray {
+	b := img.Bounds()
+	n := max(1, max(b.Dx(), b.Dy())/1000) // n x n pixels become one
+	small := image.NewGray(image.Rect(0, 0, max(1, b.Dx()/n), max(1, b.Dy()/n)))
+	strip := image.NewRGBA(image.Rect(0, 0, max(b.Dx(), n), n))
+	for y := range small.Rect.Dy() {
+		draw.Draw(strip, strip.Rect, image.White, image.Point{}, draw.Src) // for transparent logos
+		draw.Draw(strip, strip.Rect, img, image.Pt(b.Min.X, b.Min.Y+y*n), draw.Over)
+		for x := range small.Rect.Dx() {
+			sum := 0
+			for i := range n * n {
+				c := strip.RGBAAt(x*n+i%n, i/n)
+				sum += 299*int(c.R) + 587*int(c.G) + 114*int(c.B)
+			}
+			small.Pix[y*small.Stride+x] = uint8(sum / (1000 * n * n))
+		}
+	}
+	return small
 }
 
 // fitCells returns the largest cell box within maxCols x maxRows that keeps
