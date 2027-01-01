@@ -22,7 +22,7 @@ import (
 	"unicode"
 )
 
-const userAgent = "hsnews/1.0 (personal terminal RSS reader)"
+const userAgent = "uutiset/1.0 (personal terminal RSS reader)"
 
 // Story is one feed item, already cleaned for terminal display.
 type Story struct {

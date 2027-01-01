@@ -1,4 +1,4 @@
-# hsnews
+# uutiset
 
 Headlines, pictures and summaries from Helsingin Sanomat, Hacker News and Lobsters
 in a terminal that supports the Kitty graphics protocol (Ghostty and other libghostty
@@ -16,25 +16,25 @@ It gets the next number key. Press `d` to remove the selected feed.
 
 The same from the command line, with the address in quotes:
 
-    hsnews -add "https://example.com/feed.xml"
-    hsnews -remove 4
+    uutiset -add "https://example.com/feed.xml"
+    uutiset -remove 4
 
-You can have up to six. They are saved in `~/Library/Application Support/hsnews/feeds`
-(Linux: `~/.config/hsnews/feeds`), one address and name per line, if you want to rename or
+You can have up to six. They are saved in `~/Library/Application Support/uutiset/feeds`
+(Linux: `~/.config/uutiset/feeds`), one address and name per line, if you want to rename or
 reorder them.
 
 ## Install
 
 With Go 1.25 or newer (dependencies are bundled, nothing is downloaded):
 
-    go build -o hsnews .
-    sudo install hsnews /usr/local/bin/
+    go build -o uutiset .
+    sudo install uutiset /usr/local/bin/
 
 Without Go, use the ready-made file in `dist/` (`arm64` = Apple silicon, `amd64` = Intel).
 It is not notarized, so clear the download flag first:
 
-    xattr -d com.apple.quarantine dist/hsnews-macos-arm64
-    sudo install dist/hsnews-macos-arm64 /usr/local/bin/hsnews
+    xattr -d com.apple.quarantine dist/uutiset-macos-arm64
+    sudo install dist/uutiset-macos-arm64 /usr/local/bin/uutiset
 
 ## Keys
 

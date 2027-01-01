@@ -167,22 +167,38 @@ func savedSource(all []source) string {
 	return "hs"
 }
 
+// configDir also takes over the folder from when the app was called hsnews. If
+// that folder cannot be moved, it stays in use.
+func configDir() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "uutiset")
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		old := filepath.Join(base, "hsnews")
+		if err := os.Rename(old, dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return old, nil
+		}
+	}
+	return dir, nil
+}
+
 func readConfig(name string) ([]byte, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := configDir()
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(filepath.Join(dir, "hsnews", name))
+	return os.ReadFile(filepath.Join(dir, name))
 }
 
 // writeConfig replaces a file in one step, so that a failed write loses
 // nothing. Only the user can read it, because feed addresses can hold keys.
 func writeConfig(name, text string) error {
-	dir, err := os.UserConfigDir()
+	dir, err := configDir()
 	if err != nil {
 		return err
 	}
-	dir = filepath.Join(dir, "hsnews")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"image"
 	"io"
 	"net/http"
@@ -237,10 +238,35 @@ func TestHandEditedFeedsFileIsKept(t *testing.T) {
 		t.Errorf("file changed: %q", b)
 	}
 	dir, _ := os.UserConfigDir()
-	files, _ := os.ReadDir(dir + "/hsnews")
+	files, _ := os.ReadDir(dir + "/uutiset")
 	info, err := files[0].Info()
 	if err != nil || len(files) != 1 || info.Mode().Perm() != 0o600 {
 		t.Errorf("files %v, %v %v", files, info.Mode(), err)
+	}
+}
+
+func TestSettingsMoveFromTheOldName(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	base, _ := os.UserConfigDir()
+	save := func(app, text string) {
+		if err := errors.Join(os.MkdirAll(base+"/"+app, 0o755), os.WriteFile(base+"/"+app+"/feeds", []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("hsnews", "old")
+	os.Chmod(base, 0o500)
+	b, err := readConfig("feeds")
+	os.Chmod(base, 0o700)
+	if string(b) != "old" || err != nil {
+		t.Errorf("not read from a folder that cannot be moved: %q %v", b, err)
+	}
+	if b, err := readConfig("feeds"); string(b) != "old" || err != nil {
+		t.Errorf("not moved: %q %v", b, err)
+	}
+	save("hsnews", "older")
+	if b, err := readConfig("feeds"); string(b) != "old" || err != nil {
+		t.Errorf("newer settings replaced: %q %v", b, err)
 	}
 }
 

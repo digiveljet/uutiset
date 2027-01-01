@@ -1,6 +1,6 @@
 # Features
 
-hsnews is a news reader for the terminal. It shows headlines, pictures and summaries, and
+uutiset is a news reader for the terminal. It shows headlines, pictures and summaries, and
 opens the full story in your browser.
 
 ## Choosing what to read

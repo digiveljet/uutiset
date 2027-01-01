@@ -1,4 +1,4 @@
-// hsnews is a terminal reader for Helsingin Sanomat, Hacker News and Lobsters.
+// uutiset is a terminal reader for Helsingin Sanomat, Hacker News and Lobsters.
 package main
 
 import (
@@ -112,7 +112,7 @@ func main() {
 			var s source
 			var number int
 			s, number, err = addFeed(context.Background(), *add)
-			msg = fmt.Sprintf("Added %s. Press %d in hsnews to read it.", s.name, number)
+			msg = fmt.Sprintf("Added %s. Press %d in uutiset to read it.", s.name, number)
 		} else {
 			msg, err = removeFeed(*remove)
 		}
@@ -128,7 +128,7 @@ func main() {
 			// Starting with HS instead would forget the remembered feed.
 			fail(fmt.Sprintf("could not read your own feeds (%v). Use -feed hs to start without them", err))
 		}
-		fmt.Fprintln(os.Stderr, "hsnews: your own feeds are not available:", err)
+		fmt.Fprintln(os.Stderr, "uutiset: your own feeds are not available:", err)
 	}
 	if *feedURL == "" {
 		*feedURL = "hs"
@@ -151,7 +151,7 @@ func main() {
 		return
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		fail("run hsnews in a terminal, or use -list for plain output")
+		fail("run uutiset in a terminal, or use -list for plain output")
 	}
 	if err := run(sources, src, *images, max(*every, time.Minute)); err != nil {
 		fail(err.Error())
@@ -159,7 +159,7 @@ func main() {
 }
 
 func fail(msg string) {
-	fmt.Fprintln(os.Stderr, "hsnews:", cleanText(msg))
+	fmt.Fprintln(os.Stderr, "uutiset:", cleanText(msg))
 	os.Exit(1)
 }
 

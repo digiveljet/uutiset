@@ -1,4 +1,4 @@
-# hsnews
+# uutiset
 
 Terminal news reader in Go: one `main` package, no TUI framework. `README.md` covers
 install, keys and options. `FEATURES.md` lists what the app does.
@@ -7,14 +7,14 @@ install, keys and options. `FEATURES.md` lists what the app does.
 
     gofmt -l *.go        # must print nothing
     go vet . && go test .
-    go build -o hsnews .
+    go build -o uutiset .
     go run golang.org/x/vuln/cmd/govulncheck@latest .   # after changing dependencies
 
 Release binaries go in `dist/`, which git ignores. Releases are annotated tags on `main`
 named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the files:
 
-    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/hsnews-macos-arm64 .
-    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/hsnews-macos-amd64 .
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/uutiset-macos-arm64 .
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/uutiset-macos-amd64 .
 
 ## Files
 
