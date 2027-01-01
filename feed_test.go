@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ const sample = `<?xml version="1.0" encoding="UTF-8"?>
 
 func TestParseFeed(t *testing.T) {
 	// A raw escape character is not valid XML, so add it as HTML-encoded text.
-	s, err := parseFeed([]byte(strings.ReplaceAll(sample, "&#27;", "&amp;#27;")))
+	s, err := parseFeed([]byte(strings.ReplaceAll(sample, "&#27;", "&amp;#27;")), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,13 +56,90 @@ func TestPaidStoryKeepsSection(t *testing.T) {
 	} {
 		feed := "<rss><channel><item><title>t</title><link>" + c.link + "</link><category>" +
 			strings.Join(c.cats, "</category><category>") + "</category></item></channel></rss>"
-		s, err := parseFeed([]byte(feed))
+		s, err := parseFeed([]byte(feed), false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if s[0].Section != c.section || !s[0].Paid {
 			t.Errorf("%v: %+v", c.cats, s[0])
 		}
+	}
+}
+
+func TestAggregatorFeed(t *testing.T) {
+	s, err := parseFeed([]byte(`<rss><channel>
+<item><title>The &lt;dialog&gt; element</title><link>https://www.blog.example/2026/x.html</link>
+ <pubDate>Thu, 31 Dec 2026 08:00:00 +0000</pubDate><comments>https://news.example/item?id=1</comments>
+ <description><![CDATA[<a href="https://news.example/item?id=1">Comments</a>]]></description></item>
+<item><title>Newer</title><link>https://b.example/</link><category>linux</category><category>mac</category>
+ <pubDate>Fri, 01 Jan 2027 08:00:00 +0000</pubDate><comments>file:///etc/passwd</comments><description>Text</description></item>
+</channel></rss>`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Story{
+		{Title: "The <dialog> element", Link: "https://www.blog.example/2026/x.html", Site: "blog.example", Comments: "https://news.example/item?id=1"},
+		{Title: "Newer", Link: "https://b.example/", Site: "b.example", Section: "Linux", Summary: "Text"},
+	}
+	for i := range want {
+		want[i].Time = s[i].Time
+		if s[i] != want[i] {
+			t.Errorf("got %+v, want %+v", s[i], want[i])
+		}
+	}
+}
+
+func TestPublicClientRefusesLocalAddress(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	r := fetchPicture(publicClient, Story{Link: srv.URL}, true)
+	if r.err == nil || !strings.Contains(r.err.Error(), "not a public address") {
+		t.Errorf("got %v", r.err)
+	}
+}
+
+func TestPreviewsOnlyReachPublicAddresses(t *testing.T) {
+	for ip, want := range map[string]bool{
+		"8.8.8.8": true, "2606:4700::1": true, "127.0.0.1": false, "192.168.1.1": false, "169.254.1.1": false,
+		"100.100.1.1": false, "::1": false, "::ffff:10.0.0.1": false, "64:ff9b::a00:1": false,
+	} {
+		if isPublic(netip.MustParseAddr(ip)) != want {
+			t.Errorf("isPublic(%s) != %v", ip, want)
+		}
+	}
+	custom := source{url: "https://feed.example/rss"}
+	if previewClient(custom, "https://feed.example/a") != httpClient ||
+		previewClient(custom, "https://other.example/a") != publicClient ||
+		previewClient(builtinSources[1], "https://news.ycombinator.com/item?id=1") != publicClient {
+		t.Error("wrong client")
+	}
+	if isWebURL("http://:8080/x") {
+		t.Error("address without a host accepted")
+	}
+}
+
+func TestPickSource(t *testing.T) {
+	for feed, want := range map[string]string{
+		"hn": "Hacker News", "https://lobste.rs/rss": "Lobsters", "https://x.example/rss": "x.example",
+	} {
+		if all, i, err := pickSource(feed); err != nil || all[i].name != want {
+			t.Errorf("%s: %v %d %v", feed, all, i, err)
+		}
+	}
+	if _, _, err := pickSource("nope"); err == nil {
+		t.Error("unknown name accepted")
+	}
+}
+
+func TestLateFeedOfOldSourceIsIgnored(t *testing.T) {
+	a := &app{sources: builtinSources, src: 1, req: 2, tabs: []string{"All"}, loading: true}
+	a.gotFeed(feedResult{req: 1, stories: []Story{{Link: "old"}}})
+	if len(a.all) != 0 || !a.loading {
+		t.Errorf("old source shown: %+v", a.all)
+	}
+	a.gotFeed(feedResult{req: 2, stories: []Story{{Link: "new"}}})
+	if a.current() != "new" || len(a.tabs) != 1 || a.loading {
+		t.Errorf("current %q, tabs %q", a.current(), a.tabs)
 	}
 }
 
@@ -84,7 +162,7 @@ func TestDecoderPanicBecomesError(t *testing.T) {
 		io.WriteString(w, "BOOM")
 	}))
 	defer srv.Close()
-	r := fetchPicture(Story{Link: "story", Summary: "s", Image: srv.URL}, true)
+	r := fetchPicture(httpClient, Story{Link: "story", Summary: "s", Image: srv.URL}, true)
 	if r.err == nil || r.link != "story" {
 		t.Errorf("got %+v", r)
 	}

@@ -1,4 +1,4 @@
-// hsnews is a terminal reader for Helsingin Sanomat's public RSS feed.
+// hsnews is a terminal reader for Helsingin Sanomat, Hacker News and Lobsters.
 package main
 
 import (
@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"image"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -19,8 +20,6 @@ import (
 	"golang.org/x/term"
 )
 
-const defaultFeed = "https://www.hs.fi/rss/tuoreimmat.xml"
-
 const (
 	reset  = "\x1b[0m"
 	bold   = "\x1b[1m"
@@ -31,6 +30,7 @@ const (
 )
 
 type feedResult struct {
+	req     int
 	stories []Story
 	err     error
 }
@@ -65,10 +65,11 @@ func (p *picture) sequence(cols, rows int, cellW, cellH float64) (string, error)
 }
 
 type app struct {
-	feedURL string
+	sources []source
+	src     int
 	all     []Story
 	view    []Story
-	tabs    []string // "Kaikki" followed by sections
+	tabs    []string // "All" followed by sections
 	tab     int
 	sel     int
 	top     int
@@ -81,6 +82,7 @@ type app struct {
 	drawnImage   string // identifies what is on screen, "" = nothing
 
 	loading bool
+	req     int // number of the latest feed request
 	updated time.Time
 	status  string
 
@@ -89,7 +91,7 @@ type app struct {
 }
 
 func main() {
-	feedURL := flag.String("feed", defaultFeed, "RSS feed address")
+	feedURL := flag.String("feed", "", "hs, hn, lobsters or an RSS feed address (default: the one used last; hs with -list)")
 	list := flag.Bool("list", false, "print the headlines and exit")
 	images := flag.String("images", "auto", "show images: auto, on or off")
 	every := flag.Duration("refresh", 5*time.Minute, "how often to refresh (minimum 1m)")
@@ -98,8 +100,18 @@ func main() {
 	if *images != "auto" && *images != "on" && *images != "off" {
 		fail("-images must be auto, on or off")
 	}
+	if *feedURL == "" {
+		*feedURL = "hs"
+		if !*list {
+			*feedURL = savedSource()
+		}
+	}
+	sources, src, err := pickSource(*feedURL)
+	if err != nil {
+		fail(err.Error())
+	}
 	if *list {
-		stories, err := fetchFeed(context.Background(), *feedURL)
+		stories, err := fetchFeed(context.Background(), sources[src])
 		if err != nil {
 			fail(err.Error())
 		}
@@ -111,7 +123,7 @@ func main() {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		fail("run hsnews in a terminal, or use -list for plain output")
 	}
-	if err := run(*feedURL, *images, max(*every, time.Minute)); err != nil {
+	if err := run(sources, src, *images, max(*every, time.Minute)); err != nil {
 		fail(err.Error())
 	}
 }
@@ -121,7 +133,7 @@ func fail(msg string) {
 	os.Exit(1)
 }
 
-func run(feedURL, images string, every time.Duration) error {
+func run(sources []source, src int, images string, every time.Duration) error {
 	fd := int(os.Stdin.Fd())
 	old, err := term.MakeRaw(fd)
 	if err != nil {
@@ -135,8 +147,9 @@ func run(feedURL, images string, every time.Duration) error {
 	}()
 
 	a := &app{
-		feedURL: feedURL,
-		tabs:    []string{"Kaikki"},
+		sources: sources,
+		src:     src,
+		tabs:    []string{"All"},
 		read:    map[string]bool{},
 		pics:    map[string]*picture{},
 		feedCh:  make(chan feedResult, 1),
@@ -148,6 +161,7 @@ func run(feedURL, images string, every time.Duration) error {
 	}
 	a.measure()
 	a.refresh()
+	a.rememberSource()
 
 	keys := make(chan string, 32)
 	go readKeys(os.Stdin, keys)
@@ -211,13 +225,38 @@ func (a *app) refresh() {
 		return
 	}
 	a.loading = true
+	a.req++
+	req, src := a.req, a.sources[a.src]
 	go func() {
-		s, err := fetchFeed(context.Background(), a.feedURL)
-		a.feedCh <- feedResult{s, err}
+		s, err := fetchFeed(context.Background(), src)
+		a.feedCh <- feedResult{req, s, err}
 	}()
 }
 
+func (a *app) switchSource(i int) {
+	if i == a.src || i >= len(a.sources) {
+		return
+	}
+	a.src = i
+	a.all, a.view, a.tabs, a.tab, a.sel, a.top = nil, nil, []string{"All"}, 0, 0, 0
+	a.pics = map[string]*picture{} // their summaries went with a.all
+	a.status, a.updated, a.loading = "", time.Time{}, false
+	a.refresh()
+	a.rememberSource()
+}
+
+func (a *app) rememberSource() {
+	if key := a.sources[a.src].key; key != "" {
+		if err := saveSource(key); err != nil {
+			a.status = "could not remember the source: " + cleanText(err.Error())
+		}
+	}
+}
+
 func (a *app) gotFeed(r feedResult) {
+	if r.req != a.req {
+		return // the source was switched while this was loading
+	}
 	a.loading = false
 	if r.err != nil {
 		a.status = cleanText(r.err.Error())
@@ -232,7 +271,7 @@ func (a *app) gotFeed(r feedResult) {
 		summaries[s.Link] = s.Summary
 	}
 	a.all = r.stories
-	a.tabs, a.tab = []string{"Kaikki"}, 0
+	a.tabs, a.tab = []string{"All"}, 0
 	known := map[string]bool{}
 	live := map[string]bool{}
 	for i := range a.all {
@@ -241,7 +280,7 @@ func (a *app) gotFeed(r feedResult) {
 		if s.Summary == "" {
 			s.Summary = summaries[s.Link]
 		}
-		if !known[s.Section] {
+		if s.Section != "" && !known[s.Section] {
 			known[s.Section] = true
 			a.tabs = append(a.tabs, s.Section)
 		}
@@ -300,18 +339,18 @@ func (a *app) loadPicture() {
 		}
 	}
 	a.pics[s.Link] = &picture{loading: true}
-	graphics := a.graphics
-	go func() { a.imageCh <- fetchPicture(s, graphics) }()
+	graphics, client := a.graphics, previewClient(a.sources[a.src], s.Link)
+	go func() { a.imageCh <- fetchPicture(client, s, graphics) }()
 }
 
-func fetchPicture(s Story, graphics bool) (res imageResult) {
+func fetchPicture(client *http.Client, s Story, graphics bool) (res imageResult) {
 	res.link = s.Link
 	defer guard(&res.err)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	src := s.Image
 	if src == "" || s.Summary == "" {
-		img, summary, err := pageMeta(ctx, s.Link)
+		img, summary, err := pageMeta(ctx, client, s.Link)
 		res.summary, res.err = summary, err
 		if src == "" {
 			src = img
@@ -319,7 +358,7 @@ func fetchPicture(s Story, graphics bool) (res imageResult) {
 	}
 	if src != "" && graphics {
 		var raw []byte
-		if raw, res.err = httpGet(ctx, src, 20<<20); res.err == nil {
+		if raw, res.err = httpGet(ctx, client, src, 20<<20); res.err == nil {
 			res.img, res.err = decodeImage(raw)
 		}
 	}
@@ -375,12 +414,14 @@ func (a *app) key(k string) bool {
 		}
 	case "enter", "o":
 		if link := a.current(); link != "" {
-			if err := openBrowser(link); err != nil {
-				a.status = "could not open the browser: " + cleanText(err.Error())
-			} else {
-				a.read[link] = true
-			}
+			a.open(link)
 		}
+	case "c":
+		if a.sel < len(a.view) && a.view[a.sel].Comments != "" {
+			a.open(a.view[a.sel].Comments)
+		}
+	case "1", "2", "3", "4":
+		a.switchSource(int(k[0] - '1'))
 	case "graphics-ok":
 		if !a.graphics {
 			a.graphics = true
@@ -398,6 +439,15 @@ func (a *app) key(k string) bool {
 
 func (a *app) move(n int) {
 	a.sel = max(0, min(a.sel+n, len(a.view)-1))
+}
+
+// open shows a page of the current story and marks the story as read.
+func (a *app) open(link string) {
+	if err := openBrowser(link); err != nil {
+		a.status = "could not open the browser: " + cleanText(err.Error())
+		return
+	}
+	a.read[a.current()] = true
 }
 
 func openBrowser(link string) error {
@@ -521,7 +571,7 @@ func (a *app) draw() {
 		}
 	}
 	rw := runewidth.StringWidth(right)
-	put(0, 0, bold+pad(" HS · Helsingin Sanomat", max(0, a.w-rw-1))+reset+dim+right+" "+reset)
+	put(0, 0, a.sourceLine(max(0, a.w-rw-1))+dim+right+" "+reset)
 	put(0, 1, a.tabLine())
 	put(0, 2, pad("", a.w))
 
@@ -571,7 +621,10 @@ func (a *app) draw() {
 	a.drawStory(&sb, put, l)
 
 	// Help or error
-	help := " ↑↓ move  ⇥ section  ⏎ open in browser  r refresh  q quit"
+	help := fmt.Sprintf(" ↑↓ move  ⇥ section  1-%d source  ⏎ open  r refresh  q quit", len(a.sources))
+	if a.sel < len(a.view) && a.view[a.sel].Comments != "" {
+		help = strings.Replace(help, "⏎ open", "⏎ open  c comments", 1)
+	}
 	if a.status != "" {
 		put(0, a.h-1, red+pad(" "+a.status, a.w)+reset)
 	} else {
@@ -641,6 +694,26 @@ func (a *app) clearImage(sb *strings.Builder) {
 		sb.WriteString(deleteImage)
 		a.drawnImage = ""
 	}
+}
+
+// sourceLine lists the sources with their number keys, or only the chosen one
+// when they do not all fit in w cells.
+func (a *app) sourceLine(w int) string {
+	var sb strings.Builder
+	used := 0
+	for i, s := range a.sources {
+		t := fmt.Sprintf(" %d %s ", i+1, s.name)
+		used += runewidth.StringWidth(t)
+		if i == a.src {
+			sb.WriteString(bold + t + reset)
+		} else {
+			sb.WriteString(dim + t + reset)
+		}
+	}
+	if used > w {
+		return bold + pad(fmt.Sprintf(" %d %s", a.src+1, a.sources[a.src].name), w) + reset
+	}
+	return sb.String() + strings.Repeat(" ", w-used)
 }
 
 // tabLine shows the sections, starting late enough that the chosen one fits.

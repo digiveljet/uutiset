@@ -1,12 +1,15 @@
 # hsnews
 
-Helsingin Sanomat headlines, pictures and summaries in a terminal that supports
-the Kitty graphics protocol (Ghostty and other libghostty terminals, kitty, WezTerm).
-`Enter` opens the full story in your browser.
+Headlines, pictures and summaries from Helsingin Sanomat, Hacker News and Lobsters
+in a terminal that supports the Kitty graphics protocol (Ghostty and other libghostty
+terminals, kitty, WezTerm). `Enter` opens the full story in your browser.
+
+Press `1`, `2` or `3` to choose the source. The app starts with the one you used last.
+Helsingin Sanomat stories for subscribers only are marked `Tilaajille`.
 
 ## Install
 
-With Go 1.21 or newer (dependencies are bundled, nothing is downloaded):
+With Go 1.25 or newer (dependencies are bundled, nothing is downloaded):
 
     go build -o hsnews .
     sudo install hsnews /usr/local/bin/
@@ -24,17 +27,19 @@ It is not notarized, so clear the download flag first:
 | Up/Down, j/k | move |
 | Space/b, PgDn/PgUp | page |
 | g/G | first/last |
+| 1, 2, 3 | Helsingin Sanomat, Hacker News, Lobsters |
 | Tab/Shift-Tab, h/l | change section |
 | Enter, o | open in browser |
+| c | open the comments (Hacker News, Lobsters) |
 | r | refresh |
 | q | quit |
 
 ## Options
 
-    -list            print headlines and exit
+    -list            print headlines and exit (Helsingin Sanomat unless -feed is given)
     -images on|off   override image detection (default auto)
     -refresh 10m     refresh interval (default 5m, minimum 1m)
-    -feed URL        use another RSS feed
+    -feed NAME|URL   start with hs, hn or lobsters, or use another RSS feed
 
 If a story has no picture or summary in the feed, the app reads them from the
 article page's link-preview tags. Images do not show inside tmux.

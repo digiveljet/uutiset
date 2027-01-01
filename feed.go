@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -23,6 +26,8 @@ const userAgent = "hsnews/1.0 (personal terminal RSS reader)"
 // Story is one feed item, already cleaned for terminal display.
 type Story struct {
 	Title, Summary, Link, Section, Image string
+	Comments                             string // discussion page, if any
+	Site                                 string // set for aggregator stories only
 	Time                                 time.Time
 	Paid                                 bool
 }
@@ -31,10 +36,16 @@ type Story struct {
 const paidCategory = "Tilaajille"
 
 func (s Story) label() string {
-	if s.Paid {
-		return s.Section + " · " + paidCategory
+	var parts []string
+	for _, p := range []string{s.Section, s.Site} {
+		if p != "" {
+			parts = append(parts, p)
+		}
 	}
-	return s.Section
+	if s.Paid {
+		parts = append(parts, paidCategory)
+	}
+	return strings.Join(parts, " · ")
 }
 
 type rssMedia struct {
@@ -47,6 +58,7 @@ type rssItem struct {
 	Title       string     `xml:"title"`
 	Link        string     `xml:"link"`
 	Description string     `xml:"description"`
+	Comments    string     `xml:"comments"`
 	PubDate     string     `xml:"pubDate"`
 	Categories  []string   `xml:"category"`
 	Enclosures  []rssMedia `xml:"enclosure"`
@@ -61,13 +73,55 @@ type rssDoc struct {
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
-func httpGet(ctx context.Context, u string, limit int64) ([]byte, error) {
+// publicClient loads previews of pages that strangers submitted, so it refuses
+// addresses on this machine or the local network.
+// shortcut: also refuses a local HTTP proxy, allow it if someone needs one.
+var publicClient = &http.Client{Timeout: 20 * time.Second, Transport: publicTransport()}
+
+var nonPublic = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), // carrier NAT and Tailscale
+	netip.MustParsePrefix("64:ff9b::/96"),  // NAT64, can hide a private IPv4 address
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+func isPublic(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() &&
+		!slices.ContainsFunc(nonPublic, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
+
+// previewClient trusts only pages on the feed's own host.
+func previewClient(src source, link string) *http.Client {
+	feed, err1 := url.Parse(src.url)
+	page, err2 := url.Parse(link)
+	if err1 == nil && err2 == nil && !src.aggregator && feed.Hostname() == page.Hostname() {
+		return httpClient
+	}
+	return publicClient
+}
+
+func publicTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return err
+		}
+		if !isPublic(ap.Addr()) {
+			return fmt.Errorf("%s is not a public address", ap.Addr())
+		}
+		return nil
+	}}).DialContext
+	return t
+}
+
+func httpGet(ctx context.Context, client *http.Client, u string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -86,16 +140,16 @@ func guard(err *error) {
 	}
 }
 
-func fetchFeed(ctx context.Context, feedURL string) (stories []Story, err error) {
+func fetchFeed(ctx context.Context, src source) (stories []Story, err error) {
 	defer guard(&err)
-	body, err := httpGet(ctx, feedURL, 10<<20)
+	body, err := httpGet(ctx, httpClient, src.url, 10<<20)
 	if err != nil {
 		return nil, err
 	}
-	return parseFeed(body)
+	return parseFeed(body, src.aggregator)
 }
 
-func parseFeed(body []byte) ([]Story, error) {
+func parseFeed(body []byte, aggregator bool) ([]Story, error) {
 	dec := xml.NewDecoder(bytes.NewReader(body))
 	dec.Strict = false
 	dec.Entity = xml.HTMLEntity
@@ -125,12 +179,16 @@ func parseFeed(body []byte) ([]Story, error) {
 	seen := map[string]bool{}
 	for _, it := range doc.Items {
 		link := strings.TrimSpace(it.Link)
-		title := cleanText(it.Title)
+		title := it.Title
+		if aggregator {
+			title = html.EscapeString(title) // plain text, so <div> is not a tag
+		}
+		title = cleanText(title)
 		if title == "" || !isWebURL(link) || seen[link] {
 			continue
 		}
 		seen[link] = true
-		out = append(out, Story{
+		s := Story{
 			Title:   title,
 			Summary: cleanText(it.Description),
 			Link:    link,
@@ -138,18 +196,34 @@ func parseFeed(body []byte) ([]Story, error) {
 			Image:   pickImage(it),
 			Time:    parseTime(it.PubDate),
 			Paid:    slices.ContainsFunc(it.Categories, isPaidCategory),
-		})
+		}
+		if c := strings.TrimSpace(it.Comments); isWebURL(c) {
+			s.Comments = c
+		}
+		if aggregator {
+			if len(it.Categories) == 0 {
+				s.Section = "" // the path of someone else's site says nothing
+			}
+			if s.Summary == "Comments" {
+				s.Summary = "" // only a link to the discussion
+			}
+			u, _ := url.Parse(link)
+			s.Site = strings.TrimPrefix(cleanText(u.Hostname()), "www.")
+		}
+		out = append(out, s)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("the feed contained no stories")
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
+	if !aggregator {
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
+	}
 	return out, nil
 }
 
 func isWebURL(s string) bool {
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != ""
 }
 
 var imgSrc = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
@@ -238,8 +312,8 @@ var (
 
 // pageMeta reads the preview image and summary an article page offers for
 // link previews. Used only when the feed item lacks them.
-func pageMeta(ctx context.Context, link string) (image, summary string, err error) {
-	body, err := httpGet(ctx, link, 2<<20)
+func pageMeta(ctx context.Context, client *http.Client, link string) (image, summary string, err error) {
+	body, err := httpGet(ctx, client, link, 2<<20)
 	if err != nil {
 		return "", "", err
 	}
