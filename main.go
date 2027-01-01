@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"image"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -91,7 +90,9 @@ type app struct {
 }
 
 func main() {
-	feedURL := flag.String("feed", "", "hs, hn, lobsters or an RSS feed address (default: the one used last; hs with -list)")
+	feedURL := flag.String("feed", "", "hs, hn, lobsters or the address of an RSS or Atom feed (default: the one used last; hs with -list)")
+	add := flag.String("add", "", "save an RSS or Atom feed address as a source and exit")
+	remove := flag.String("remove", "", "remove a saved source, given its number or address, and exit")
 	list := flag.Bool("list", false, "print the headlines and exit")
 	images := flag.String("images", "auto", "show images: auto, on or off")
 	every := flag.Duration("refresh", 5*time.Minute, "how often to refresh (minimum 1m)")
@@ -100,13 +101,34 @@ func main() {
 	if *images != "auto" && *images != "on" && *images != "off" {
 		fail("-images must be auto, on or off")
 	}
+	if *add != "" || *remove != "" {
+		msg, err := "", error(nil)
+		if *add != "" {
+			msg, err = addFeed(context.Background(), *add)
+		} else {
+			msg, err = removeFeed(*remove)
+		}
+		if err != nil {
+			fail(err.Error())
+		}
+		fmt.Println(msg)
+		return
+	}
+	sources, err := loadSources()
+	if err != nil {
+		if *feedURL == "" && !*list {
+			// Starting with HS instead would forget the remembered feed.
+			fail(fmt.Sprintf("could not read your own feeds (%v). Use -feed hs to start without them", err))
+		}
+		fmt.Fprintln(os.Stderr, "hsnews: your own feeds are not available:", err)
+	}
 	if *feedURL == "" {
 		*feedURL = "hs"
 		if !*list {
-			*feedURL = savedSource()
+			*feedURL = savedSource(sources)
 		}
 	}
-	sources, src, err := pickSource(*feedURL)
+	sources, src, err := pickSource(sources, *feedURL)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -129,7 +151,7 @@ func main() {
 }
 
 func fail(msg string) {
-	fmt.Fprintln(os.Stderr, "hsnews:", msg)
+	fmt.Fprintln(os.Stderr, "hsnews:", cleanText(msg))
 	os.Exit(1)
 }
 
@@ -247,7 +269,7 @@ func (a *app) switchSource(i int) {
 
 func (a *app) rememberSource() {
 	if key := a.sources[a.src].key; key != "" {
-		if err := saveSource(key); err != nil {
+		if err := writeConfig("source", key+"\n"); err != nil {
 			a.status = "could not remember the source: " + cleanText(err.Error())
 		}
 	}
@@ -339,13 +361,14 @@ func (a *app) loadPicture() {
 		}
 	}
 	a.pics[s.Link] = &picture{loading: true}
-	graphics, client := a.graphics, previewClient(a.sources[a.src], s.Link)
-	go func() { a.imageCh <- fetchPicture(client, s, graphics) }()
+	graphics, src := a.graphics, a.sources[a.src]
+	go func() { a.imageCh <- fetchPicture(src, s, graphics) }()
 }
 
-func fetchPicture(client *http.Client, s Story, graphics bool) (res imageResult) {
+func fetchPicture(from source, s Story, graphics bool) (res imageResult) {
 	res.link = s.Link
 	defer guard(&res.err)
+	client := previewClient(from, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	src := s.Image
@@ -358,7 +381,7 @@ func fetchPicture(client *http.Client, s Story, graphics bool) (res imageResult)
 	}
 	if src != "" && graphics {
 		var raw []byte
-		if raw, res.err = httpGet(ctx, client, src, 20<<20); res.err == nil {
+		if raw, _, res.err = httpGet(ctx, client, src, 20<<20); res.err == nil {
 			res.img, res.err = decodeImage(raw)
 		}
 	}
@@ -420,7 +443,7 @@ func (a *app) key(k string) bool {
 		if a.sel < len(a.view) && a.view[a.sel].Comments != "" {
 			a.open(a.view[a.sel].Comments)
 		}
-	case "1", "2", "3", "4":
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		a.switchSource(int(k[0] - '1'))
 	case "graphics-ok":
 		if !a.graphics {
@@ -572,7 +595,7 @@ func (a *app) draw() {
 	}
 	rw := runewidth.StringWidth(right)
 	put(0, 0, a.sourceLine(max(0, a.w-rw-1))+dim+right+" "+reset)
-	put(0, 1, a.tabLine())
+	put(0, 1, strip(a.tabs, a.tab, a.w, invert, accent))
 	put(0, 2, pad("", a.w))
 
 	// List: two rows per story
@@ -621,7 +644,7 @@ func (a *app) draw() {
 	a.drawStory(&sb, put, l)
 
 	// Help or error
-	help := fmt.Sprintf(" ↑↓ move  ⇥ section  1-%d source  ⏎ open  r refresh  q quit", len(a.sources))
+	help := fmt.Sprintf(" ↑↓ move  ⇥ section  1-%d source  ⏎ open  r refresh  q quit", min(len(a.sources), maxSources))
 	if a.sel < len(a.view) && a.view[a.sel].Comments != "" {
 		help = strings.Replace(help, "⏎ open", "⏎ open  c comments", 1)
 	}
@@ -696,52 +719,45 @@ func (a *app) clearImage(sb *strings.Builder) {
 	}
 }
 
-// sourceLine lists the sources with their number keys, or only the chosen one
-// when they do not all fit in w cells.
+// sourceLine lists the sources with their number keys.
 func (a *app) sourceLine(w int) string {
-	var sb strings.Builder
-	used := 0
+	var names []string
 	for i, s := range a.sources {
-		t := fmt.Sprintf(" %d %s ", i+1, s.name)
-		used += runewidth.StringWidth(t)
-		if i == a.src {
-			sb.WriteString(bold + t + reset)
-		} else {
-			sb.WriteString(dim + t + reset)
-		}
+		names = append(names, fmt.Sprintf("%d %s", i+1, s.name))
 	}
-	if used > w {
-		return bold + pad(fmt.Sprintf(" %d %s", a.src+1, a.sources[a.src].name), w) + reset
-	}
-	return sb.String() + strings.Repeat(" ", w-used)
+	return strip(names, a.src, w, bold, dim)
 }
 
-// tabLine shows the sections, starting late enough that the chosen one fits.
-func (a *app) tabLine() string {
+// strip shows labels in a row of w cells, starting late enough that the chosen
+// one fits.
+func strip(labels []string, chosen, w int, on, off string) string {
 	start := 0
-	for used, i := 0, a.tab; i >= 0; i-- {
-		used += runewidth.StringWidth(a.tabs[i]) + 2
-		if used > a.w-2 {
+	for used, i := 0, chosen; i >= 0; i-- {
+		used += runewidth.StringWidth(labels[i]) + 2
+		if used > w {
 			break
 		}
 		start = i
 	}
+	if runewidth.StringWidth(labels[chosen])+2 > w {
+		return on + pad(" "+labels[chosen], w) + reset
+	}
 	var sb strings.Builder
 	used := 0
-	for i := start; i < len(a.tabs); i++ {
-		t := " " + a.tabs[i] + " "
+	for i := start; i < len(labels); i++ {
+		t := " " + labels[i] + " "
 		n := runewidth.StringWidth(t)
-		if used+n > a.w {
+		if used+n > w {
 			break
 		}
-		if i == a.tab {
-			sb.WriteString(invert + t + reset)
-		} else {
-			sb.WriteString(accent + t + reset)
+		style := off
+		if i == chosen {
+			style = on
 		}
+		sb.WriteString(style + t + reset)
 		used += n
 	}
-	return sb.String() + strings.Repeat(" ", max(0, a.w-used))
+	return sb.String() + strings.Repeat(" ", max(0, w-used))
 }
 
 func stamp(t time.Time) string {

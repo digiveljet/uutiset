@@ -7,7 +7,10 @@ opens the full story in your browser.
 
 - Three news sources: Helsingin Sanomat, Hacker News and Lobsters.
 - Switch between them with one key. The app starts with the source you used last.
-- Open any other RSS feed by giving its address when you start the app.
+- Add up to six feeds of your own, such as blogs and other news sites. Each gets its own
+  number key.
+- Works with both RSS and Atom feeds.
+- Open any other feed once by giving its address when you start the app.
 - Browse one section or topic at a time. Hacker News has no sections.
 
 ## Browsing headlines

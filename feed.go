@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -27,7 +28,8 @@ const userAgent = "hsnews/1.0 (personal terminal RSS reader)"
 type Story struct {
 	Title, Summary, Link, Section, Image string
 	Comments                             string // discussion page, if any
-	Site                                 string // set for aggregator stories only
+	Site                                 string // the linked site; empty for HS
+	FeedHost                             string // host that served the feed
 	Time                                 time.Time
 	Paid                                 bool
 }
@@ -54,12 +56,35 @@ type rssMedia struct {
 	Medium string `xml:"medium,attr"`
 }
 
+// rssText collects elements that share a local name, such as title and
+// media:title.
+type rssText []struct {
+	XMLName xml.Name
+	Text    string `xml:",chardata"`
+}
+
+// in returns the text of the element in the given namespace, or the first text
+// there is.
+func (t rssText) in(space string) string {
+	first := ""
+	for _, e := range t {
+		if e.XMLName.Space == space {
+			return e.Text
+		}
+		first = cmp.Or(first, strings.TrimSpace(e.Text))
+	}
+	return first
+}
+
 type rssItem struct {
-	Title       string     `xml:"title"`
-	Link        string     `xml:"link"`
-	Description string     `xml:"description"`
-	Comments    string     `xml:"comments"`
+	XMLName     xml.Name
+	Base        string     `xml:"base,attr"`
+	Title       rssText    `xml:"title"`
+	Link        rssText    `xml:"link"`
+	Description rssText    `xml:"description"`
+	Comments    rssText    `xml:"comments"`
 	PubDate     string     `xml:"pubDate"`
+	Date        string     `xml:"http://purl.org/dc/elements/1.1/ date"`
 	Categories  []string   `xml:"category"`
 	Enclosures  []rssMedia `xml:"enclosure"`
 	Media       []rssMedia `xml:"http://search.yahoo.com/mrss/ content"`
@@ -67,16 +92,73 @@ type rssItem struct {
 	GroupMedia  []rssMedia `xml:"http://search.yahoo.com/mrss/ group>content"`
 }
 
+// rssDoc holds an RSS or an Atom feed.
 type rssDoc struct {
-	Items []rssItem `xml:"channel>item"`
+	Base      string      `xml:"base,attr"`
+	RSSTitle  rssText     `xml:"channel>title"`
+	Items     []rssItem   `xml:"channel>item"`
+	RDFItems  []rssItem   `xml:"item"` // RSS 1.0
+	AtomTitle atomText    `xml:"http://www.w3.org/2005/Atom title"`
+	Entries   []atomEntry `xml:"http://www.w3.org/2005/Atom entry"`
+}
+
+func (d rssDoc) title() string {
+	return cleanText(cmp.Or(d.RSSTitle.in(""), d.AtomTitle.html()))
+}
+
+type atomText struct {
+	Type  string `xml:"type,attr"`
+	Text  string `xml:",chardata"`
+	Inner string `xml:",innerxml"`
+}
+
+func (t atomText) html() string {
+	switch t.Type {
+	case "html", "text/html":
+		return t.Text
+	case "xhtml":
+		return t.Inner
+	}
+	return html.EscapeString(t.Text)
+}
+
+type atomEntry struct {
+	Base    string   `xml:"base,attr"`
+	Title   atomText `xml:"http://www.w3.org/2005/Atom title"`
+	Summary atomText `xml:"http://www.w3.org/2005/Atom summary"`
+	Content atomText `xml:"http://www.w3.org/2005/Atom content"`
+	Links   []struct {
+		Href string `xml:"href,attr"`
+		Rel  string `xml:"rel,attr"`
+	} `xml:"http://www.w3.org/2005/Atom link"`
+	Published  string `xml:"http://www.w3.org/2005/Atom published"`
+	Updated    string `xml:"http://www.w3.org/2005/Atom updated"`
+	Categories []struct {
+		Term  string `xml:"term,attr"`
+		Label string `xml:"label,attr"`
+	} `xml:"http://www.w3.org/2005/Atom category"`
+}
+
+func (e atomEntry) item() rssItem {
+	it := rssItem{
+		Base:        e.Base,
+		Title:       rssText{{Text: e.Title.html()}},
+		Description: rssText{{Text: cmp.Or(e.Summary.html(), e.Content.html())}},
+		PubDate:     cmp.Or(e.Published, e.Updated),
+	}
+	for _, l := range e.Links {
+		if l.Rel == "" || l.Rel == "alternate" {
+			it.Link = rssText{{Text: l.Href}}
+			break
+		}
+	}
+	for _, c := range e.Categories {
+		it.Categories = append(it.Categories, cmp.Or(c.Label, c.Term))
+	}
+	return it
 }
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
-
-// publicClient loads previews of pages that strangers submitted, so it refuses
-// addresses on this machine or the local network.
-// shortcut: also refuses a local HTTP proxy, allow it if someone needs one.
-var publicClient = &http.Client{Timeout: 20 * time.Second, Transport: publicTransport()}
 
 var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"), // carrier NAT and Tailscale
@@ -90,46 +172,58 @@ func isPublic(ip netip.Addr) bool {
 		!slices.ContainsFunc(nonPublic, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
-// previewClient trusts only pages on the feed's own host.
-func previewClient(src source, link string) *http.Client {
-	feed, err1 := url.Parse(src.url)
-	page, err2 := url.Parse(link)
-	if err1 == nil && err2 == nil && !src.aggregator && feed.Hostname() == page.Hostname() {
+// publicDialer refuses addresses on this machine or the local network.
+var publicDialer = &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return err
+	}
+	if !isPublic(ap.Addr()) {
+		return fmt.Errorf("%s is not a public address", ap.Addr())
+	}
+	return nil
+}}
+
+// previewClient loads pages and pictures that a feed links to. Strangers may
+// have chosen those links, so only HS and the feed's own host may be on the
+// local network. The check runs for every connection, also after a redirect.
+// shortcut: also refuses a local HTTP proxy, allow it if someone needs one.
+func previewClient(src source, s Story) *http.Client {
+	if src.key == "hs" {
 		return httpClient
 	}
-	return publicClient
-}
-
-func publicTransport() *http.Transport {
+	var own []string
+	if u, err := url.Parse(src.url); err == nil && !src.aggregator {
+		own = []string{u.Hostname(), s.FeedHost}
+	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		ap, err := netip.ParseAddrPort(address)
-		if err != nil {
-			return err
+	t.DisableKeepAlives = true // the client is used for one story
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err == nil && slices.ContainsFunc(own, func(h string) bool { return strings.EqualFold(h, host) }) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
 		}
-		if !isPublic(ap.Addr()) {
-			return fmt.Errorf("%s is not a public address", ap.Addr())
-		}
-		return nil
-	}}).DialContext
-	return t
+		return publicDialer.DialContext(ctx, network, addr)
+	}
+	return &http.Client{Timeout: 20 * time.Second, Transport: t}
 }
 
-func httpGet(ctx context.Context, client *http.Client, u string, limit int64) ([]byte, error) {
+func httpGet(ctx context.Context, client *http.Client, u string, limit int64) (body []byte, final string, err error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("server answered %s", resp.Status)
+		return nil, "", fmt.Errorf("server answered %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, limit))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, limit))
+	return body, resp.Request.URL.String(), err
 }
 
 // guard turns a panic into an error. A panic in a goroutine would end the
@@ -142,14 +236,15 @@ func guard(err *error) {
 
 func fetchFeed(ctx context.Context, src source) (stories []Story, err error) {
 	defer guard(&err)
-	body, err := httpGet(ctx, httpClient, src.url, 10<<20)
+	body, final, err := httpGet(ctx, httpClient, src.url, 10<<20)
 	if err != nil {
 		return nil, err
 	}
-	return parseFeed(body, src.aggregator)
+	src.url = final // relative links start from where a redirect led
+	return parseFeed(body, src)
 }
 
-func parseFeed(body []byte, aggregator bool) ([]Story, error) {
+func decodeFeed(body []byte) (rssDoc, error) {
 	dec := xml.NewDecoder(bytes.NewReader(body))
 	dec.Strict = false
 	dec.Entity = xml.HTMLEntity
@@ -172,15 +267,40 @@ func parseFeed(body []byte, aggregator bool) ([]Story, error) {
 	}
 	var doc rssDoc
 	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("could not read the feed: %w", err)
+		return doc, fmt.Errorf("this is not a readable RSS or Atom feed: %w", err)
 	}
+	doc.Items = append(doc.Items, doc.RDFItems...)
+	for _, e := range doc.Entries {
+		doc.Items = append(doc.Items, e.item())
+	}
+	return doc, nil
+}
 
+func parseFeed(body []byte, src source) ([]Story, error) {
+	doc, err := decodeFeed(body)
+	if err != nil {
+		return nil, err
+	}
+	base, err := url.Parse(src.url)
+	if err != nil {
+		return nil, err
+	}
+	feedHost := base.Hostname()
+	base.User = nil // keep a feed password out of story links
+	base = resolve(base, doc.Base)
+	hs := src.key == "hs"
 	var out []Story
 	seen := map[string]bool{}
 	for _, it := range doc.Items {
-		link := strings.TrimSpace(it.Link)
-		title := it.Title
-		if aggregator {
+		space := it.XMLName.Space
+		link := strings.TrimSpace(it.Link.in(space))
+		u, err := resolve(base, it.Base).Parse(link)
+		if err != nil || link == "" {
+			continue
+		}
+		link = u.String()
+		title, description := it.Title.in(space), it.Description.in(space)
+		if src.aggregator {
 			title = html.EscapeString(title) // plain text, so <div> is not a tag
 		}
 		title = cleanText(title)
@@ -189,25 +309,25 @@ func parseFeed(body []byte, aggregator bool) ([]Story, error) {
 		}
 		seen[link] = true
 		s := Story{
-			Title:   title,
-			Summary: cleanText(it.Description),
-			Link:    link,
-			Section: section(link, it.Categories),
-			Image:   pickImage(it),
-			Time:    parseTime(it.PubDate),
-			Paid:    slices.ContainsFunc(it.Categories, isPaidCategory),
+			Title:    title,
+			Summary:  cleanText(description),
+			Link:     link,
+			FeedHost: feedHost,
+			Section:  section(link, it.Categories),
+			Image:    pickImage(it, description),
+			Time:     parseTime(cmp.Or(it.PubDate, it.Date)),
+			Paid:     slices.ContainsFunc(it.Categories, isPaidCategory),
 		}
-		if c := strings.TrimSpace(it.Comments); isWebURL(c) {
+		if c := strings.TrimSpace(it.Comments.in(space)); isWebURL(c) {
 			s.Comments = c
 		}
-		if aggregator {
+		if !hs {
 			if len(it.Categories) == 0 {
-				s.Section = "" // the path of someone else's site says nothing
+				s.Section = "" // only HS has its sections in the path
 			}
 			if s.Summary == "Comments" {
 				s.Summary = "" // only a link to the discussion
 			}
-			u, _ := url.Parse(link)
 			s.Site = strings.TrimPrefix(cleanText(u.Hostname()), "www.")
 		}
 		out = append(out, s)
@@ -215,10 +335,18 @@ func parseFeed(body []byte, aggregator bool) ([]Story, error) {
 	if len(out) == 0 {
 		return nil, errors.New("the feed contained no stories")
 	}
-	if !aggregator {
+	if !src.aggregator {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
 	}
 	return out, nil
+}
+
+// resolve returns ref as seen from base, or base when ref is empty or broken.
+func resolve(base *url.URL, ref string) *url.URL {
+	if u, err := base.Parse(strings.TrimSpace(ref)); err == nil && ref != "" {
+		return u
+	}
+	return base
 }
 
 func isWebURL(s string) bool {
@@ -228,7 +356,7 @@ func isWebURL(s string) bool {
 
 var imgSrc = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
 
-func pickImage(it rssItem) string {
+func pickImage(it rssItem, description string) string {
 	for _, list := range [][]rssMedia{it.Enclosures, it.Media, it.GroupMedia, it.Thumbs} {
 		for _, m := range list {
 			isImage := strings.HasPrefix(m.Type, "image/") || m.Medium == "image" || (m.Type == "" && m.Medium == "")
@@ -237,7 +365,7 @@ func pickImage(it rssItem) string {
 			}
 		}
 	}
-	if m := imgSrc.FindStringSubmatch(it.Description); m != nil {
+	if m := imgSrc.FindStringSubmatch(description); m != nil {
 		if u := html.UnescapeString(m[1]); isWebURL(u) {
 			return u
 		}
@@ -313,7 +441,7 @@ var (
 // pageMeta reads the preview image and summary an article page offers for
 // link previews. Used only when the feed item lacks them.
 func pageMeta(ctx context.Context, client *http.Client, link string) (image, summary string, err error) {
-	body, err := httpGet(ctx, client, link, 2<<20)
+	body, _, err := httpGet(ctx, client, link, 2<<20)
 	if err != nil {
 		return "", "", err
 	}

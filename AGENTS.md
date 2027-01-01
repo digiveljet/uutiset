@@ -20,7 +20,7 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
 
 - `main.go`: flags, event loop, app state, keys, drawing
 - `feed.go`: HTTP, RSS parsing, text cleaning, link previews
-- `source.go`: built-in sources and the remembered choice
+- `source.go`: built-in sources, the user's own feeds and the remembered choice
 - `graphics.go`: image decoding and the Kitty graphics protocol
 - `vendor/`: dependencies, committed. After a change run `go mod tidy && go mod vendor`
   and check `THIRD_PARTY.txt`.
@@ -33,7 +33,9 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
 - Text from the network goes through `cleanText` before it is drawn. This keeps escape
   sequences out of the terminal.
 - Previews use the client from `previewClient`. Strangers submit links to aggregators, so
-  only pages on the feed's own host may reach local addresses.
+  only HS and addresses on the feed's own host may reach the local network.
+- People edit the `feeds` file by hand. Add or remove single lines, never rewrite it from
+  the parsed list.
 - A feed result counts only if its `req` is the latest one.
 - Pictures are sent at their exact pixel size. Letting the terminal scale the dots causes
   moire.
@@ -42,9 +44,9 @@ named `YEAR.MONTH.ITERATION`. `-trimpath` keeps local folder names out of the fi
 ## Adding a source
 
 Add it to `builtinSources` in `source.go`. Set `aggregator` when the feed links to other
-sites: it keeps the feed's order and shows the linked site. Also update the number keys in
-`app.key` (the last one is for a custom `-feed`), the `-feed` help and error texts, `README.md`
-and `FEATURES.md`.
+sites: it keeps the feed's order and shows the linked site. The user's own feeds come after
+the built-in ones, so a new source moves their number keys. Also update the `-feed` help and
+error texts, `README.md` and `FEATURES.md`.
 
 ## Testing the interface
 

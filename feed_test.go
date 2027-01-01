@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"image"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 
@@ -26,7 +28,7 @@ const sample = `<?xml version="1.0" encoding="UTF-8"?>
 
 func TestParseFeed(t *testing.T) {
 	// A raw escape character is not valid XML, so add it as HTML-encoded text.
-	s, err := parseFeed([]byte(strings.ReplaceAll(sample, "&#27;", "&amp;#27;")), false)
+	s, err := parseFeed([]byte(strings.ReplaceAll(sample, "&#27;", "&amp;#27;")), builtinSources[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +59,7 @@ func TestPaidStoryKeepsSection(t *testing.T) {
 	} {
 		feed := "<rss><channel><item><title>t</title><link>" + c.link + "</link><category>" +
 			strings.Join(c.cats, "</category><category>") + "</category></item></channel></rss>"
-		s, err := parseFeed([]byte(feed), false)
+		s, err := parseFeed([]byte(feed), builtinSources[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +76,7 @@ func TestAggregatorFeed(t *testing.T) {
  <description><![CDATA[<a href="https://news.example/item?id=1">Comments</a>]]></description></item>
 <item><title>Newer</title><link>https://b.example/</link><category>linux</category><category>mac</category>
  <pubDate>Fri, 01 Jan 2027 08:00:00 +0000</pubDate><comments>file:///etc/passwd</comments><description>Text</description></item>
-</channel></rss>`), true)
+</channel></rss>`), builtinSources[1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +85,7 @@ func TestAggregatorFeed(t *testing.T) {
 		{Title: "Newer", Link: "https://b.example/", Site: "b.example", Section: "Linux", Summary: "Text"},
 	}
 	for i := range want {
-		want[i].Time = s[i].Time
+		want[i].Time, want[i].FeedHost = s[i].Time, s[i].FeedHost
 		if s[i] != want[i] {
 			t.Errorf("got %+v, want %+v", s[i], want[i])
 		}
@@ -93,7 +95,7 @@ func TestAggregatorFeed(t *testing.T) {
 func TestPublicClientRefusesLocalAddress(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	r := fetchPicture(publicClient, Story{Link: srv.URL}, true)
+	r := fetchPicture(builtinSources[1], Story{Link: srv.URL}, true)
 	if r.err == nil || !strings.Contains(r.err.Error(), "not a public address") {
 		t.Errorf("got %v", r.err)
 	}
@@ -108,14 +110,194 @@ func TestPreviewsOnlyReachPublicAddresses(t *testing.T) {
 			t.Errorf("isPublic(%s) != %v", ip, want)
 		}
 	}
-	custom := source{url: "https://feed.example/rss"}
-	if previewClient(custom, "https://feed.example/a") != httpClient ||
-		previewClient(custom, "https://other.example/a") != publicClient ||
-		previewClient(builtinSources[1], "https://news.ycombinator.com/item?id=1") != publicClient {
-		t.Error("wrong client")
-	}
 	if isWebURL("http://:8080/x") {
 		t.Error("address without a host accepted")
+	}
+}
+
+const atomSample = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>My &amp; blog</title>
+<entry><title>Use of &lt;div&gt;</title><link rel="self" href="https://blog.example/x.atom"/><link href="/2026/old"/>
+ <updated>2026-12-30T10:00:00Z</updated><content type="html">&lt;p&gt;Hello &lt;b&gt;there&lt;/b&gt;&lt;/p&gt;</content></entry>
+<entry><title type="html">New &amp;amp; &lt;i&gt;shiny&lt;/i&gt;</title><link rel="alternate" href="https://blog.example/new"/>
+ <published>2027-01-01T10:00:00.5+02:00</published><category term="go"/><summary type="xhtml"><div>Short <b>text</b></div></summary></entry></feed>`
+
+func TestAtomFeed(t *testing.T) {
+	s, err := parseFeed([]byte(atomSample), source{url: "https://blog.example/feed"})
+	if err != nil || len(s) != 2 {
+		t.Fatal(err, s)
+	}
+	want := []Story{
+		{Title: "New & shiny", Link: "https://blog.example/new", Site: "blog.example", Section: "Go", Summary: "Short text"},
+		{Title: "Use of <div>", Link: "https://blog.example/2026/old", Site: "blog.example", Summary: "Hello there"},
+	}
+	for i := range want {
+		if s[i].Time.IsZero() {
+			t.Error("no time")
+		}
+		want[i].Time, want[i].FeedHost = s[i].Time, s[i].FeedHost
+		if s[i] != want[i] {
+			t.Errorf("got %+v, want %+v", s[i], want[i])
+		}
+	}
+}
+
+func TestPreviewsOfOwnFeedStayOnItsHost(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/away" { // localhost is another name than 127.0.0.1
+			http.Redirect(w, r, "http://"+strings.Replace(r.Host, "127.0.0.1", "localhost", 1)+"/page", http.StatusFound)
+			return
+		}
+		io.WriteString(w, `<meta property="og:description" content="Hello">`)
+	}))
+	defer srv.Close()
+	local, other := source{url: srv.URL + "/feed"}, source{url: "https://blog.example/feed"}
+	for _, c := range []struct {
+		name    string
+		src     source
+		story   Story
+		allowed bool
+	}{
+		{"own host", local, Story{Link: srv.URL + "/page"}, true},
+		{"host the feed redirected to", other, Story{Link: srv.URL + "/page", FeedHost: "127.0.0.1"}, true},
+		{"redirect to another host", local, Story{Link: srv.URL + "/away"}, false},
+		{"another host", other, Story{Link: srv.URL + "/page"}, false},
+		{"picture on another host", other, Story{Link: "https://blog.example/a", Summary: "s", Image: srv.URL}, false},
+		{"aggregator", source{url: srv.URL, aggregator: true}, Story{Link: srv.URL + "/page", FeedHost: "127.0.0.1"}, false},
+	} {
+		r := fetchPicture(c.src, c.story, true)
+		if c.allowed && (r.err != nil || r.summary != "Hello") {
+			t.Errorf("%s: refused: %v", c.name, r.err)
+		}
+		if !c.allowed && (r.err == nil || !strings.Contains(r.err.Error(), "not a public address")) {
+			t.Errorf("%s: got %v", c.name, r.err)
+		}
+	}
+}
+
+func TestStoryWithBrokenLinkIsSkipped(t *testing.T) {
+	s, err := parseFeed([]byte(`<rss><channel><item><title>Bad</title><link>https://a.example/save-100%-now</link></item>
+		<item><title>Good</title><link>https://a.example/x</link></item></channel></rss>`), source{url: "https://a.example/feed"})
+	if err != nil || len(s) != 1 || s[0].Title != "Good" {
+		t.Errorf("%+v %v", s, err)
+	}
+}
+
+func TestFeedVariants(t *testing.T) {
+	for name, c := range map[string]struct{ feed, link, comments string }{
+		"namespaced twins": {`<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:slash="s" xmlns:media="m"><channel><item>
+			<media:title>Wrong</media:title><title>Right</title><media:title>Wrong</media:title>
+			<link>https://a.example/x</link><atom:link rel="replies" href="https://a.example/r"/>
+			<comments>https://a.example/x#comments</comments><slash:comments>3</slash:comments></item></channel></rss>`,
+			"https://a.example/x", "https://a.example/x#comments"},
+		"RSS 1.0": {`<rdf:RDF xmlns:rdf="r" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>t</title></channel>
+			<item><title>Right</title><link>https://a.example/x</link><dc:date>2027-01-01T10:00:00Z</dc:date></item></rdf:RDF>`,
+			"https://a.example/x", ""},
+		"xml:base": {`<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://a.example/"><entry xml:base="2026/"><title>Right</title><link href="x"/></entry></feed>`,
+			"https://a.example/2026/x", ""},
+		"password": {`<rss><channel><item><title>Right</title><link>/x</link></item></channel></rss>`, "https://h.example/x", ""},
+	} {
+		s, err := parseFeed([]byte(c.feed), source{url: "https://user:pass@h.example/feed"})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if s[0].Title != "Right" || s[0].Link != c.link || s[0].Comments != c.comments || (name == "RSS 1.0" && s[0].Time.IsZero()) {
+			t.Errorf("%s: %+v", name, s[0])
+		}
+	}
+}
+
+func TestHandEditedFeedsFileIsKept(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/new/feed", http.StatusFound)
+			return
+		}
+		io.WriteString(w, `<rss><channel><title>T</title><item><title>t</title><link>x</link></item></channel></rss>`)
+	}))
+	defer srv.Close()
+	mine := "# my feeds\nhttps://a.example/feed\tA name that is much longer than the header\nhttp//typo.example Typo"
+	if err := writeConfig("feeds", mine); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := addFeed(context.Background(), srv.URL+"/old"); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := loadSources()
+	if len(all) != 5 || !strings.HasPrefix(all[3].name, "A name that") {
+		t.Fatalf("%+v", all)
+	}
+	if s, err := fetchFeed(context.Background(), all[4]); err != nil || s[0].Link != srv.URL+"/new/x" {
+		t.Errorf("link after a redirect: %+v %v", s, err)
+	}
+	if _, err := removeFeed("5"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := readConfig("feeds"); string(b) != mine+"\n" {
+		t.Errorf("file changed: %q", b)
+	}
+	dir, _ := os.UserConfigDir()
+	files, _ := os.ReadDir(dir + "/hsnews")
+	info, err := files[0].Info()
+	if err != nil || len(files) != 1 || info.Mode().Perm() != 0o600 {
+		t.Errorf("files %v, %v %v", files, info.Mode(), err)
+	}
+}
+
+func TestAddAndRemoveFeed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/page" {
+			io.WriteString(w, "<html><body>Not a feed</body></html>")
+			return
+		}
+		io.WriteString(w, atomSample)
+	}))
+	defer srv.Close()
+	add := func(path string) error { _, err := addFeed(context.Background(), srv.URL+path); return err }
+	if add("/page") == nil {
+		t.Error("web page accepted as a feed")
+	}
+	for _, p := range []string{"/a", "/b", "/c", "/d", "/e", "/f"} {
+		if err := add(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if add("/a") == nil || add("/g") == nil {
+		t.Error("duplicate or tenth source accepted")
+	}
+	if _, err := removeFeed("1"); err == nil {
+		t.Error("built-in source removed")
+	}
+	if _, err := removeFeed("4"); err != nil {
+		t.Error(err)
+	}
+	if _, err := removeFeed(srv.URL + "/f"); err != nil {
+		t.Error(err)
+	}
+	all, err := loadSources()
+	if err != nil || len(all) != 7 || all[3].url != srv.URL+"/b" || all[3].name != "My & blog" {
+		t.Errorf("%+v %v", all, err)
+	}
+	if err := writeConfig("source", srv.URL+"/b\n"); err != nil || savedSource(all) != srv.URL+"/b" {
+		t.Error("own feed not remembered", err)
+	}
+	if savedSource(builtinSources) != "hs" {
+		t.Error("removed feed still chosen")
+	}
+}
+
+func TestStripAlwaysShowsTheChosenLabel(t *testing.T) {
+	labels := []string{"1 Helsingin Sanomat", "2 Hacker News", "3 Lobsters", "4 A very long feed name…"}
+	for chosen, label := range labels {
+		for _, w := range []int{1, 20, 40, 66, 200} {
+			s := strip(labels, chosen, w, "<", ">")
+			plain := strings.NewReplacer("<", "", ">", "", reset, "").Replace(s)
+			if runewidth.StringWidth(plain) != w || (w >= 40 && !strings.Contains(s, "< "+label)) {
+				t.Errorf("chosen %d, width %d: %q", chosen, w, plain)
+			}
+		}
 	}
 }
 
@@ -123,11 +305,11 @@ func TestPickSource(t *testing.T) {
 	for feed, want := range map[string]string{
 		"hn": "Hacker News", "https://lobste.rs/rss": "Lobsters", "https://x.example/rss": "x.example",
 	} {
-		if all, i, err := pickSource(feed); err != nil || all[i].name != want {
+		if all, i, err := pickSource(builtinSources, feed); err != nil || all[i].name != want {
 			t.Errorf("%s: %v %d %v", feed, all, i, err)
 		}
 	}
-	if _, _, err := pickSource("nope"); err == nil {
+	if _, _, err := pickSource(builtinSources, "nope"); err == nil {
 		t.Error("unknown name accepted")
 	}
 }
@@ -163,7 +345,7 @@ func TestDecoderPanicBecomesError(t *testing.T) {
 		io.WriteString(w, "BOOM")
 	}))
 	defer srv.Close()
-	r := fetchPicture(httpClient, Story{Link: "story", Summary: "s", Image: srv.URL}, true)
+	r := fetchPicture(source{url: srv.URL}, Story{Link: "story", Summary: "s", Image: srv.URL}, true)
 	if r.err == nil || r.link != "story" {
 		t.Errorf("got %+v", r)
 	}

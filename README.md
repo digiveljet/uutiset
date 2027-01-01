@@ -9,6 +9,17 @@ Pictures are drawn as a screen of light dots on black, not as the original photo
 Press `1`, `2` or `3` to choose the source. The app starts with the one you used last.
 Helsingin Sanomat stories for subscribers only are marked `Tilaajille`.
 
+## Your own feeds
+
+Add the address of any RSS or Atom feed, in quotes. It gets the next number key:
+
+    hsnews -add "https://example.com/feed.xml"
+    hsnews -remove 4
+
+You can have up to six. They are saved in `~/Library/Application Support/hsnews/feeds`
+(Linux: `~/.config/hsnews/feeds`), one address and name per line, if you want to rename or
+reorder them.
+
 ## Install
 
 With Go 1.25 or newer (dependencies are bundled, nothing is downloaded):
@@ -30,9 +41,10 @@ It is not notarized, so clear the download flag first:
 | Space/b, PgDn/PgUp | page |
 | g/G | first/last |
 | 1, 2, 3 | Helsingin Sanomat, Hacker News, Lobsters |
+| 4 to 9 | your own feeds |
 | Tab/Shift-Tab, h/l | change section |
 | Enter, o | open in browser |
-| c | open the comments (Hacker News, Lobsters) |
+| c | open the comments (Hacker News, Lobsters and feeds that link to them) |
 | r | refresh |
 | q | quit |
 
@@ -41,7 +53,9 @@ It is not notarized, so clear the download flag first:
     -list            print headlines and exit (Helsingin Sanomat unless -feed is given)
     -images on|off   override image detection (default auto)
     -refresh 10m     refresh interval (default 5m, minimum 1m)
-    -feed NAME|URL   start with hs, hn or lobsters, or use another RSS feed
+    -feed NAME|URL   start with hs, hn or lobsters, or open another feed once
+    -add URL         save an RSS or Atom feed as a source
+    -remove N|URL    remove a saved feed
 
 If a story has no picture or summary in the feed, the app reads them from the
 article page's link-preview tags. Images do not show inside tmux.
