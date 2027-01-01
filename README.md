@@ -1,76 +1,113 @@
 # uutiset
 
-Headlines, pictures and summaries from Helsingin Sanomat, Hacker News and Lobsters
-in a terminal that supports the Kitty graphics protocol (Ghostty and other libghostty
-terminals, kitty, WezTerm). `Enter` opens the full story in your browser.
+**News in your terminal, with pictures.** Read Hacker News, Lobsters, Helsingin Sanomat and
+your own feeds without leaving the keyboard. Photos are redrawn as a screen of light dots,
+like an old newspaper print.
 
-Pictures are drawn as a screen of light dots on black, not as the original photo.
+![uutiset showing headlines from NASA on the left, and a satellite photo drawn in dots with its summary on the right](docs/screenshot.png)
 
-Press `1`, `2` or `3` to choose the source. The app starts with the one you used last.
-Helsingin Sanomat stories for subscribers only are marked `Tilaajille`.
-
-## Your own feeds
-
-Press `s` for settings, then `a`, and type or paste the address of any RSS or Atom feed.
-It gets the next number key. Press `d` to remove the selected feed.
-
-The same from the command line, with the address in quotes:
-
-    uutiset -add "https://example.com/feed.xml"
-    uutiset -remove 4
-
-You can have up to six. They are saved in `~/Library/Application Support/uutiset/feeds`
-(Linux: `~/.config/uutiset/feeds`), one address and name per line, if you want to rename or
-reorder them.
+*Uutiset* is Finnish for "news".
 
 ## Install
 
-For macOS. It also builds for Linux, but is not tested there. You need Go 1.25 or newer:
+You need a Mac and [Go](https://go.dev/dl/) 1.25 or newer:
 
     go install github.com/digiveljet/uutiset@latest
+    ~/go/bin/uutiset
 
-This builds the newest code on `main` and puts `uutiset` in `~/go/bin`. To build it from a
-clone instead:
+To start it with just `uutiset`, add `~/go/bin` to your `PATH`. The command installs the
+newest code on `main`; run it again to update. It also builds for Linux, but is not tested
+there.
 
-    go build -o uutiset .
-    sudo install uutiset /usr/local/bin/
+Pictures need a terminal with the Kitty graphics protocol, such as
+[Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/) or
+[WezTerm](https://wezterm.org). In other terminals, and inside tmux, you get the text
+without pictures.
+
+## What it does
+
+- **Shows the story before you open it.** The picture and summary of the selected headline
+  are next to the list, or below it in a narrow window.
+- **Takes any feed.** Add up to six RSS or Atom feeds, and switch between all your sources
+  with the number keys.
+- **Keeps your place.** News refreshes every five minutes without moving you, and the app
+  starts with the source you used last.
+- **Opens the discussion.** One key opens the comments on Hacker News or Lobsters.
+- **Works in scripts.** `-list` prints the headlines as plain text.
+- **Stays private.** There is no account. The app only contacts the feeds you read and the
+  sites of the stories you select.
+
+## Add your own feeds
+
+Press `s` for settings, then `a`, and paste the address of an RSS or Atom feed. It gets the
+next number key. Press `d` to remove the selected feed.
+
+Or use the command line, with the address in quotes:
+
+    uutiset -add "https://www.nasa.gov/feed/"
+    uutiset -remove 4
+
+To rename or reorder your feeds, edit the file they are saved in. It has one address and
+name per line:
+
+- macOS: `~/Library/Application Support/uutiset/feeds`
+- Linux: `~/.config/uutiset/feeds`
 
 ## Keys
 
 | Key | Action |
 | --- | --- |
-| Up/Down, j/k | move |
-| Space/b, PgDn/PgUp | page |
-| g/G | first/last |
-| 1, 2, 3 | Helsingin Sanomat, Hacker News, Lobsters |
-| 4 to 9 | your own feeds |
-| s | settings: add and remove feeds |
-| Tab/Shift-Tab, h/l | change section |
-| Enter, o | open in browser |
-| c | open the comments (Hacker News, Lobsters and feeds that link to them) |
-| r | refresh |
-| q | quit |
+| `↑` `↓` or `k` `j` | move |
+| `Space` `b` or `PgDn` `PgUp` | next or previous page |
+| `g` `G` | first or last story |
+| `1` `2` `3` | Helsingin Sanomat, Hacker News, Lobsters |
+| `4` to `9` | your own feeds |
+| `Tab` `Shift-Tab` or `l` `h` | next or previous section |
+| `Enter` or `o` | open the story in your browser |
+| `c` | open the comments, if the feed links to them |
+| `s` | settings: add and remove feeds |
+| `r` | refresh now |
+| `q` | quit |
 
 ## Options
 
-    -list            print headlines and exit (Helsingin Sanomat unless -feed is given)
-    -images on|off   override image detection (default auto)
-    -refresh 10m     refresh interval (default 5m, minimum 1m)
-    -feed NAME|URL   start with hs, hn or lobsters, or open another feed once
-    -add URL         save an RSS or Atom feed as a source
-    -remove N|URL    remove a saved feed
+| Option | What it does |
+| --- | --- |
+| `-feed NAME` or `-feed URL` | start with `hs`, `hn` or `lobsters`, or open another feed once |
+| `-list` | print the headlines and exit; Helsingin Sanomat unless `-feed` is given |
+| `-images on` or `-images off` | turn pictures on or off if automatic detection gets it wrong |
+| `-refresh 10m` | how often to refresh; the default is `5m` and the minimum `1m` |
+| `-add URL` | save a feed |
+| `-remove N` or `-remove URL` | remove a saved feed |
 
-If a story has no picture or summary in the feed, the app reads them from the
-article page's link-preview tags. Images do not show inside tmux.
+For example, the top three stories on Hacker News:
+
+    uutiset -list -feed hn | head -6
+
+## Good to know
+
+- If a feed has no picture or summary, the app looks for them on the story's own page. Some
+  sites offer none, or block this.
+- Helsingin Sanomat stories for subscribers only are marked `Tilaajille`.
+- Text from feeds is cleaned, so it cannot send hidden commands to your terminal.
 
 ## Contributing
 
-Bug reports and pull requests are welcome. `AGENTS.md` explains the code, the checks to run
-and the rules to keep, for people as well as coding agents.
+Bug reports and pull requests are welcome. The app is a small Go program without a UI
+framework:
+
+    git clone https://github.com/digiveljet/uutiset
+    cd uutiset
+    go test .
+    go build -o uutiset .
+
+[AGENTS.md](AGENTS.md) explains the code, the checks to run and the rules to keep, for people
+as well as coding agents. [FEATURES.md](FEATURES.md) lists everything the app does.
 
 ## License
 
-MIT, see `LICENSE`. The licenses of the libraries it uses are in `THIRD_PARTY.txt`.
+[MIT](LICENSE). The licenses of the libraries it uses are in
+[THIRD_PARTY.txt](THIRD_PARTY.txt).
 
-uutiset is not connected to Helsingin Sanomat, Hacker News or Lobsters. It only reads
-their public feeds.
+uutiset is not connected to Helsingin Sanomat, Hacker News, Lobsters or NASA. It only reads
+their public feeds. The satellite photo in the screenshot is from NASA Earth Observatory.
